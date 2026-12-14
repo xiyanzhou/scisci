@@ -1,4 +1,4 @@
-# Scientometric metrics reference
+# Science of Science metrics reference
 
 Every function in `scisci.metrics` accepts CSV, TSV, Parquet, IPC, NDJSON, or DataFrame tables, with keyword arguments (`paper_col`, `year_col`, `citing_col`, `cited_col`, `author_col`, `field_col`, `source_col`, `citation_col`, `embedding_col`) to match your column names. Pass `output="out.parquet"` (or `.csv`, `.tsv`, `.ipc`, `.ndjson`) to write the result to disk as well as return it; undefined ratios and statistics return `null`.
 

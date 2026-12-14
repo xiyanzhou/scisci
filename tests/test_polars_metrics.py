@@ -1,4 +1,4 @@
-"""Unit tests for Polars-based scientometric metric functions."""
+"""Unit tests for Polars-based Science of Science metric functions."""
 
 from __future__ import annotations
 

@@ -15,8 +15,6 @@ authors = [
 ]
 keywords = [
     "science-of-science",
-    "scientometrics",
-    "bibliometrics",
     "citation-network",
     "polars",
     "arrow",

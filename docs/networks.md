@@ -1,6 +1,6 @@
 # Networks
 
-`scisci.networks` builds bibliometric networks from citation, authorship, and mobility tables and computes network indicators on them. Network builders return an edge table (`source`, `target`, `weight`, plus `year` when sliced by year), which can be passed straight into any analyzer. `citation_network` keeps your citing and cited column names, and analyzers also recognize `citing_paper_id` and `cited_paper_id` automatically.
+`scisci.networks` builds research networks from citation, authorship, and mobility tables and computes network indicators on them. Network builders return an edge table (`source`, `target`, `weight`, plus `year` when sliced by year), which can be passed straight into any analyzer. `citation_network` keeps your citing and cited column names, and analyzers also recognize `citing_paper_id` and `cited_paper_id` automatically.
 
 ## Basic usage
 

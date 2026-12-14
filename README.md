@@ -6,7 +6,7 @@
   <a href="https://github.com/xiyanzhou/scisci/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT"></a>
 </p>
 
-`scisci` is a Python package for computing Science of Science indicators and bibliometric networks directly from publication, citation, authorship, affiliation, and embedding tables. Pass Parquet, CSV, TSV, NDJSON, or in-memory DataFrames using your own column names. To save any result table, pass a file path to `output`.
+`scisci` is a Python package for computing Science of Science indicators and networks directly from publication, citation, authorship, affiliation, and embedding tables. Pass Parquet, CSV, TSV, NDJSON, or in-memory DataFrames using your own column names. To save any result table, pass a file path to `output`.
 
 ## Installation
 
@@ -93,6 +93,10 @@ Use column arguments such as `paper_col`, `year_col`, `author_col`, `citing_col`
 
 - [Metrics reference](https://github.com/xiyanzhou/scisci/blob/main/docs/metrics.md): definitions, formulas, parameters, and output columns for all 56 indicators.
 - [Networks reference](https://github.com/xiyanzhou/scisci/blob/main/docs/networks.md): building citation, co-authorship, co-citation, and trajectory graphs and measuring their structure.
+
+## Acknowledgments
+
+Thanks to [pyscisci](https://github.com/ajgates42/pyscisci) for pioneering Python tools for Science of Science and inspiring this package.
 
 ## Development and license
 

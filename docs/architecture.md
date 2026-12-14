@@ -6,7 +6,7 @@ Contributor notes on repository layout and data flow.
 
 ```text
 python/scisci/
-  metrics/         scientometric indicator modules
+  metrics/         Science of Science indicator modules
   networks/        network builders (builders.py) and graph analyzers (analysis.py)
   io/tabular.py    tabular file scanning and writing
   _bridge.py       Polars and Arrow conversion helpers
