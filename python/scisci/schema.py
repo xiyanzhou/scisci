@@ -95,6 +95,9 @@ class Cols:
     AFFILIATION_NAME = "affiliation_name"
     ROR = "ror"
     COUNTRY_CODE = "country_code"
+    CITY = "city"
+    LATITUDE = "latitude"
+    LONGITUDE = "longitude"
     AFFILIATION_TYPE = "affiliation_type"
 
     # Source / venue columns
@@ -326,6 +329,9 @@ CANONICAL_SCHEMAS: dict[TableName, TableSchema] = {
             Cols.AFFILIATION_NAME: pl.String(),
             Cols.ROR: pl.String(),
             Cols.COUNTRY_CODE: pl.String(),
+            Cols.CITY: pl.String(),
+            Cols.LATITUDE: pl.Float64(),
+            Cols.LONGITUDE: pl.Float64(),
             Cols.AFFILIATION_TYPE: pl.String(),
             Cols.PRODUCTIVITY: pl.Int32(),
             Cols.CITED_BY_COUNT: pl.Int64(),
