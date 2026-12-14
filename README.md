@@ -1,4 +1,4 @@
-<p align="center"><img src="https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/assets/scisci-banner.png" alt="scisci: Science of Science metrics and networks" width="960"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/assets/scisci-banner.png?v=3" alt="scisci: Science of Science metrics and networks" width="960"></p>
 
 <p align="center">
   <a href="https://github.com/xiyanzhou/scisci/actions/workflows/ci.yml"><img src="https://github.com/xiyanzhou/scisci/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -65,7 +65,7 @@ centrality = scisci.networks.sparse_pagerank("out/coauthor_edges.parquet")
 
 ## Metrics and networks
 
-<p align="center"><img src="https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/assets/scisci-overview.png" alt="scisci metrics and networks overview" width="880"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/assets/scisci-overview.png?v=3" alt="scisci metrics and networks overview" width="880"></p>
 
 | Research area | Functions |
 | :--- | :--- |
