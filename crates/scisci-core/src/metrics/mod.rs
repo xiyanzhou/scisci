@@ -7,9 +7,18 @@
 //!   analytical 3x3 Levenberg-Marquardt (`longterm_impact`), and continuous 2-segment
 //!   piecewise-linear trajectory fitting (`yearly_productivity_trajectory`).
 //! - [`novelty`]: Uzzi et al. (2013) sparse co-occurrence and stratified null-ensemble
-//!   novelty/conventionality (`novelty_conventionality`).
+//!   novelty/conventionality (`novelty_conventionality`), Lee et al. (2015) exact analytical
+//!   PMI commonness (`analytical_commonness`), and Wang et al. (2017) / Lin et al. (2022)
+//!   first-time recombination novelty (`recombination_novelty`).
 //! - [`diversity`]: Simpson, Shannon, Gini, field citation matrices/shares/strengths/distances,
-//!   Rao-Stirling interdisciplinarity, and research pivot score (`pivot_score`).
+//!   Rao-Stirling interdisciplinarity, and Hill et al. (2025) Cosine/Jaccard/TF-IDF research
+//!   pivot scores (`pivot_score`, `pivot_score_weighted`).
+//! - [`team`]: Zeng et al. (2021) $O(|PAA|)$-RAM team freshness, prior familiarity, and
+//!   newcomer share (`team_freshness`).
+//! - [`geo`]: Lin, Frey & Wu (2023) geographic team dispersion and remote collaboration
+//!   Haversine distance statistics (`geo_dispersion`).
+//! - [`embedding`]: Shibayama et al. (2021) / Kozlowski et al. (2022) embedding novelty,
+//!   semantic reference distance, semantic disruption, and $O(L \cdot d)$ semantic career pivot.
 //!
 //! Graph-dependent scientometric kernels built directly on [`crate::graph`]:
 //! - [`disruption`]: Funk & Owen-Smith (2017) / Wu et al. (2019) / Park et al. (2023)
@@ -24,9 +33,12 @@ pub mod careertopics;
 pub mod credit;
 pub mod disruption;
 pub mod diversity;
+pub mod embedding;
+pub mod geo;
 pub mod impact;
 pub mod netnormcite;
 pub mod novelty;
+pub mod team;
 pub mod trajectory;
 
 use crate::error::{Result, ScisciError};
@@ -38,14 +50,27 @@ pub use credit::{
 };
 pub use disruption::{disruption_index, DisruptionConfig, DisruptionResult};
 pub use diversity::{
-    compute_gini, compute_shannon_entropy, compute_simpson_index, field_citation_distance,
-    field_citation_distance_temporal, field_citation_share, field_citation_share_temporal,
-    field_citation_strength, field_citation_strength_from_matrix, field_citation_strength_temporal,
-    field_citation_vectors, field_citation_vectors_temporal, gini, pivot_score, pivot_score_single,
+    compute_gini, compute_item_idf_weights, compute_shannon_entropy, compute_simpson_index,
+    field_citation_distance, field_citation_distance_temporal, field_citation_share,
+    field_citation_share_temporal, field_citation_strength, field_citation_strength_from_matrix,
+    field_citation_strength_temporal, field_citation_vectors, field_citation_vectors_temporal,
+    gini, pivot_score, pivot_score_single, pivot_score_single_weighted, pivot_score_weighted,
     rao_stirling_from_distributions, rao_stirling_interdisciplinarity,
     rao_stirling_interdisciplinarity_temporal, shannon_entropy, simpson_index, CitationDirection,
     DistanceMetric, FieldCitationMatrix, FieldDistanceEntry, FieldDistanceMatrix, FieldNormMode,
-    FieldShareEntry, PivotConfig, PivotScoreEntry, TemporalFieldShareEntry,
+    FieldShareEntry, PivotConfig, PivotMetric, PivotScoreEntry, TemporalFieldShareEntry,
+};
+pub use embedding::{
+    embedding_novelty, embedding_novelty_normalized, semantic_career_pivot,
+    semantic_career_pivot_normalized, semantic_disruption, semantic_disruption_normalized,
+    semantic_reference_distance, semantic_reference_distance_normalized, EmbeddingFloat,
+    EmbeddingNoveltyConfig, EmbeddingNoveltyResult, NormalizedEmbeddings, SemanticDisruptionConfig,
+    SemanticDisruptionResult, SemanticPivotConfig, SemanticPivotEntry,
+    SemanticReferenceDistanceResult,
+};
+pub use geo::{
+    geo_dispersion, haversine_km, haversine_km_with_radius, GeoDispersionConfig,
+    GeoDispersionResult, RemoteMode, EARTH_MEAN_RADIUS_KM,
 };
 pub use impact::{
     beauty_coefficient, c_index, c_index_f64, compute_c_index, compute_c_index_f64,
@@ -55,7 +80,12 @@ pub use impact::{
     sleeping_beauty_single, BeautyResult, QFactorBaseline, SleepingBeautyResult,
 };
 pub use netnormcite::{netnormcite_index, NetNormCiteConfig, NetNormCiteResult};
-pub use novelty::{novelty_conventionality, NoveltyConfig, NoveltyResult};
+pub use novelty::{
+    analytical_commonness, novelty_conventionality, recombination_novelty, CommonnessBaseline,
+    CommonnessConfig, CommonnessResult, NoveltyConfig, NoveltyResult, RecombinationConfig,
+    RecombinationResult,
+};
+pub use team::{team_freshness, TeamFreshnessConfig, TeamFreshnessResult};
 pub use trajectory::{
     career_hotstreak, career_hotstreak_from_series, compute_career_hotstreak, fit_wsb_curve,
     longterm_impact, longterm_impact_single, wsb_predict, yearly_productivity_trajectory,
