@@ -1,13 +1,14 @@
 """`scisci`: High-performance, low-memory Science of Science analytics library.
 
-Built on a pure Rust core (`scisci-core`), zero-copy Arrow C Data Interface bindings
-(`scisci._core`), and lazy streaming Polars execution across six equal-peer datasources:
-`SciSciNetV2`, `OpenAlex`, `SemanticScholar`, `PubMed`, `WOS`, and `CustomDataset`.
+Built on a minimal-dependency pure Rust core (`scisci-core`), zero-copy Apache Arrow
+C Data Interface bindings (`scisci._core`), and a general-purpose, datasource-agnostic
+Polars `LazyFrame` + streaming engine (`Dataset` / `TableSpec`).
 """
 
 from __future__ import annotations
 
-from scisci import filters, schema
+from scisci import filters, io, metrics, networks, schema
+from scisci.dataset import Dataset, TableSpec
 from scisci.filters import (
     Filter,
     doc_type,
@@ -21,13 +22,12 @@ from scisci.filters import (
 )
 from scisci.schema import (
     CANONICAL_SCHEMAS,
-    DATASOURCE_NAMES,
     Cols,
     ColumnMapping,
     SchemaValidationError,
     TableName,
-    TableSpec,
-    get_table_spec,
+    TableSchema,
+    get_table_schema,
     validate_table,
 )
 
@@ -35,21 +35,25 @@ __version__ = "0.1.0"
 
 __all__ = [
     "CANONICAL_SCHEMAS",
-    "DATASOURCE_NAMES",
     "Cols",
     "ColumnMapping",
+    "Dataset",
     "Filter",
     "SchemaValidationError",
     "TableName",
+    "TableSchema",
     "TableSpec",
     "__version__",
     "doc_type",
     "expr",
     "field",
     "filters",
-    "get_table_spec",
+    "get_table_schema",
+    "io",
     "isin",
     "language",
+    "metrics",
+    "networks",
     "schema",
     "source",
     "valid_abstract",

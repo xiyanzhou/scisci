@@ -4,9 +4,9 @@ High-performance, low-memory Science of Science analytics library powered by Rus
 
 ## Architecture
 
-- **`crates/scisci-core`**: Pure Rust computation engine (compact `u32` ID interner, CSR/CSC citation and bipartite graphs, scientometric algorithms, and streaming datasource parsers).
+- **`crates/scisci-core`**: Minimal-dependency pure Rust computation engine (compact `u32` ID interner, CSR/CSC citation and bipartite graphs, and scientometric algorithms).
 - **`crates/scisci-py`**: Zero-copy PyO3 (`abi3-py311`) + Arrow C Data Interface (`pyo3-arrow`) Python bindings.
-- **`python/scisci`**: Unified Polars `LazyFrame` + Parquet analytics API across 6 equal-peer datasources (`SciSciNetV2`, `OpenAlex`, `SemanticScholar`, `PubMed`, `WOS`, `CustomDataset`).
+- **`python/scisci`**: General-purpose, datasource-agnostic `Dataset` & `TableSpec` built on lazy streaming Polars (`LazyFrame`), composable `Filter` pushdown, and canonical schemas.
 
 ## License
 

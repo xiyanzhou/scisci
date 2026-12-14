@@ -17,9 +17,8 @@ keywords = [
     "scientometrics",
     "bibliometrics",
     "citation-network",
-    "openalex",
-    "sciscinet",
     "polars",
+    "arrow",
     "rust",
 ]
 classifiers = [

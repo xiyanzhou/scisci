@@ -38,12 +38,12 @@ pub fn to_py_err(err: ScisciError) -> PyErr {
         ScisciError::NodeIdOverflow { max } => PyOverflowError::new_err(format!(
             "node ID capacity exceeded: maximum supported unique nodes is {max}"
         )),
-        ScisciError::Arrow(e) => PyRuntimeError::new_err(format!("Arrow error: {e}")),
-        ScisciError::Parquet(e) => PyRuntimeError::new_err(format!("Parquet error: {e}")),
-        ScisciError::Json(e) => PyRuntimeError::new_err(format!("JSON error: {e}")),
-        ScisciError::Xml(e) => PyRuntimeError::new_err(format!("XML error: {e}")),
         ScisciError::Computation(msg) => PyRuntimeError::new_err(msg),
     }
+}
+
+fn arrow_err_to_py(err: arrow::error::ArrowError) -> PyErr {
+    PyRuntimeError::new_err(format!("Arrow error: {err}"))
 }
 
 /// Extract all Arrow array chunks from any Python Arrow-compatible column (`polars.Series`,
@@ -53,7 +53,7 @@ pub fn extract_array_chunks(input: AnyArray) -> PyResult<(Arc<Field>, Vec<ArrayR
     let field = reader.field().clone();
     let mut chunks = Vec::new();
     for batch in reader {
-        let arr = batch.map_err(|e| to_py_err(ScisciError::Arrow(e)))?;
+        let arr = batch.map_err(arrow_err_to_py)?;
         chunks.push(arr);
     }
     Ok((field, chunks))
@@ -73,7 +73,7 @@ pub fn extract_contiguous_array(input: AnyArray) -> PyResult<(Arc<Field>, ArrayR
         1 => Ok((field, chunks.pop().expect("single chunk present"))),
         _ => {
             let refs: Vec<&dyn Array> = chunks.iter().map(AsRef::as_ref).collect();
-            let combined = concat(&refs).map_err(|e| to_py_err(ScisciError::Arrow(e)))?;
+            let combined = concat(&refs).map_err(arrow_err_to_py)?;
             Ok((field, combined))
         }
     }
@@ -86,7 +86,7 @@ pub fn extract_record_batches(input: AnyRecordBatch) -> PyResult<(SchemaRef, Vec
     let schema = reader.schema();
     let mut batches = Vec::new();
     for batch in reader {
-        let rb = batch.map_err(|e| to_py_err(ScisciError::Arrow(e)))?;
+        let rb = batch.map_err(arrow_err_to_py)?;
         batches.push(rb);
     }
     Ok((schema, batches))

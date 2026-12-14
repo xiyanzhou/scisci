@@ -1,9 +1,6 @@
-"""Lightweight text, identifier, and abstract normalization utilities for `scisci`.
+"""Lightweight DOI and inverted-index abstract normalization utilities for `scisci`.
 
-All Polars expression helpers compile to pure native Polars expressions for
-streaming, zero-Python-loop execution. Abstract inverted-index reconstruction
-automatically dispatches to the compiled Rust core (`scisci._core`) when
-available, falling back cleanly to a fast O(N) pure-Python implementation.
+Polars expression helpers compile to native lazy expressions for streaming execution.
 """
 
 from __future__ import annotations
@@ -23,17 +20,7 @@ _DOI_PREFIX_RE = re.compile(
 )
 _DOI_PREFIX_POLARS_PATTERN = r"(?i)^(?:https?://(?:dx\.)?doi\.org/|(?:dx\.)?doi\.org/|doi:\s*)"
 
-_OPENALEX_PREFIX_RE = re.compile(
-    r"^https?://(?:api\.)?openalex\.org/",
-    flags=re.IGNORECASE,
-)
-_OPENALEX_PREFIX_POLARS_PATTERN = r"(?i)^https?://(?:api\.)?openalex\.org/"
-
-_ORCID_PREFIX_POLARS_PATTERN = r"(?i)^https?://orcid\.org/"
-_PMID_PREFIX_POLARS_PATTERN = r"(?i)^https?://pubmed\.ncbi\.nlm\.nih\.gov/"
-_ROR_PREFIX_POLARS_PATTERN = r"(?i)^https?://ror\.org/"
-
-# Guard against malicious/corrupted sparse indices (e.g., {"word": [10**9]}).
+# Guard against corrupted sparse indices (e.g., {"word": [10**9]}).
 _DENSE_ARRAY_LIMIT = 65_536
 
 
@@ -86,87 +73,14 @@ def normalize_doi(value: str | pl.Expr | None) -> str | pl.Expr | None:
     return _normalize_doi_scalar(value)
 
 
-def _strip_openalex_prefix_scalar(identifier: str | None) -> str | None:
-    if identifier is None:
-        return None
-    cleaned = identifier.strip()
-    if not cleaned:
-        return None
-    cleaned = _OPENALEX_PREFIX_RE.sub("", cleaned).strip()
-    return cleaned if cleaned else None
-
-
-def strip_openalex_prefix_expr(col: str | pl.Expr) -> pl.Expr:
-    """Return a Polars expression stripping ``https://openalex.org/`` to short IDs.
-
-    Preserves entity prefixes (``W...``, ``A...``, ``I...``, ``S...``, ``T...``,
-    ``F...``, ``domains/...``, ``fields/...``, ``subfields/...``) for zero-cost
-    joins between ``OpenAlex`` and ``SciSciNetV2``.
-    """
-    base = pl.col(col) if isinstance(col, str) else col
-    cleaned = (
-        base.cast(pl.String)
-        .str.strip_chars()
-        .str.replace(_OPENALEX_PREFIX_POLARS_PATTERN, "")
-        .str.strip_chars()
-    )
-    return pl.when(cleaned.str.len_chars() > 0).then(cleaned).otherwise(None)
-
-
-@overload
-def strip_openalex_prefix(value: str | None) -> str | None: ...
-
-
-@overload
-def strip_openalex_prefix(value: pl.Expr) -> pl.Expr: ...
-
-
-def strip_openalex_prefix(value: str | pl.Expr | None) -> str | pl.Expr | None:
-    """Strip the ``https://openalex.org/`` URL prefix from a scalar ID or Polars expression."""
-    if isinstance(value, pl.Expr):
-        return strip_openalex_prefix_expr(value)
-    return _strip_openalex_prefix_scalar(value)
-
-
-def strip_url_prefix_expr(col: str | pl.Expr, pattern: str) -> pl.Expr:
-    """Return a Polars expression stripping a regex URL prefix and nullifying blanks."""
-    base = pl.col(col) if isinstance(col, str) else col
-    cleaned = (
-        base.cast(pl.String)
-        .str.strip_chars()
-        .str.replace(pattern, "")
-        .str.strip_chars()
-    )
-    return pl.when(cleaned.str.len_chars() > 0).then(cleaned).otherwise(None)
-
-
-def strip_orcid_prefix_expr(col: str | pl.Expr = Cols.ORCID) -> pl.Expr:
-    """Strip ``https://orcid.org/`` prefix lazily in Polars."""
-    return strip_url_prefix_expr(col, _ORCID_PREFIX_POLARS_PATTERN)
-
-
-def strip_pmid_prefix_expr(col: str | pl.Expr = Cols.PMID) -> pl.Expr:
-    """Strip ``https://pubmed.ncbi.nlm.nih.gov/`` prefix and trailing slashes lazily."""
-    base = strip_url_prefix_expr(col, _PMID_PREFIX_POLARS_PATTERN)
-    cleaned = base.str.strip_chars_end("/")
-    return pl.when(cleaned.str.len_chars() > 0).then(cleaned).otherwise(None)
-
-
-def strip_ror_prefix_expr(col: str | pl.Expr = Cols.ROR) -> pl.Expr:
-    """Strip ``https://ror.org/`` prefix lazily in Polars."""
-    return strip_url_prefix_expr(col, _ROR_PREFIX_POLARS_PATTERN)
-
-
 def reconstruct_abstract_inverted_index(
     inverted_index: str | Mapping[str, Sequence[int]] | None,
 ) -> str | None:
-    """Reconstruct plain-text abstract from an OpenAlex / SciSciNet inverted index.
+    """Reconstruct plain-text abstract from a JSON-encoded or dict inverted index.
 
-    Accepts either a JSON-encoded string (as stored in OpenAlex 2026 Parquet and
-    SciSciNet-v2 ``sciscinet_paperdetails`` / ``sciscinet_papertitleabstract``) or
-    an already-parsed ``dict[str, list[int]]`` mapping token strings to 0-based
-    positions. Reconstructs in O(N) time for normal dense indices, falling back to
-    sorted sparse assembly if positions contain extreme gaps.
+    Accepts either a JSON string or a ``Mapping[str, Sequence[int]]`` mapping tokens
+    to 0-based positions. Runs in O(N) time for normal dense indices, falling back
+    to sorted sparse assembly when positions contain extreme gaps.
 
     Returns ``None`` if the input is ``None``, empty, malformed, or yields only
     whitespace.
@@ -228,35 +142,11 @@ def reconstruct_abstract_inverted_index(
     return text if text else None
 
 
-def _get_rust_abstract_decoder() -> Any | None:
-    """Return compiled Rust batch abstract decoder from `scisci._core` if available."""
-    try:
-        from scisci import _core
-    except ImportError:
-        return None
-    return getattr(_core, "reconstruct_abstracts", None)
-
-
 def reconstruct_abstract_expr(
     col: str | pl.Expr = "abstract_inverted_index",
 ) -> pl.Expr:
-    """Return a lazy Polars expression decoding inverted-index JSON strings into plain text.
-
-    Automatically dispatches to ``scisci._core.reconstruct_abstracts`` via zero-copy
-    Arrow batches when available (Wave 2B Rust acceleration), falling back to
-    :func:`reconstruct_abstract_inverted_index`. Because the expression is lazy,
-    Polars projection pushdown skips decoding entirely unless the output column is
-    selected.
-    """
+    """Return a lazy Polars expression decoding inverted-index JSON strings into plain text."""
     base = pl.col(col) if isinstance(col, str) else col
-    rust_fn = _get_rust_abstract_decoder()
-    if rust_fn is not None:
-
-        def _decode_batch(series: pl.Series) -> pl.Series:
-            return pl.from_arrow(rust_fn(series))  # type: ignore[return-value]
-
-        return base.map_batches(_decode_batch, return_dtype=pl.String)
-
     return base.map_elements(
         reconstruct_abstract_inverted_index,
         return_dtype=pl.String,
@@ -269,10 +159,4 @@ __all__ = [
     "normalize_doi_expr",
     "reconstruct_abstract_expr",
     "reconstruct_abstract_inverted_index",
-    "strip_openalex_prefix",
-    "strip_openalex_prefix_expr",
-    "strip_orcid_prefix_expr",
-    "strip_pmid_prefix_expr",
-    "strip_ror_prefix_expr",
-    "strip_url_prefix_expr",
 ]

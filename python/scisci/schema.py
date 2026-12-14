@@ -1,7 +1,8 @@
 """Canonical table names, column constants, schemas, and column mapping contracts for `scisci`.
 
-All six supported datasources — `SciSciNetV2`, `OpenAlex`, `SemanticScholar`, `PubMed`, `WOS`,
-and `CustomDataset` — are equal peers projecting into this unified Apache Arrow / Polars schema.
+`scisci` is datasource-agnostic: users can pass any Polars ``LazyFrame``/``DataFrame``,
+Apache Arrow table/dataset, or Parquet/IPC/CSV/TSV/NDJSON files and project them lazily
+into this clean, general-purpose scientometrics schema via :class:`ColumnMapping`.
 """
 
 from __future__ import annotations
@@ -13,22 +14,13 @@ from typing import Any
 
 import polars as pl
 
-DATASOURCE_NAMES: tuple[str, ...] = (
-    "sciscinet_v2",
-    "openalex",
-    "semantic_scholar",
-    "pubmed",
-    "wos",
-    "custom",
-)
-
 
 class SchemaValidationError(ValueError):
     """Raised when a table schema fails canonical validation."""
 
 
 class TableName(StrEnum):
-    """Canonical Parquet/Polars table names shared across all equal-peer datasources."""
+    """Canonical general-purpose scientometric entity and relation table names."""
 
     # Core entity tables
     PAPERS = "papers"
@@ -36,40 +28,17 @@ class TableName(StrEnum):
     AFFILIATIONS = "affiliations"
     SOURCES = "sources"
     FIELDS = "fields"
-    FUNDERS = "funders"
 
-    # Core relational / bridge tables
+    # Core relational and representation tables
     PAPER_REFS = "paper_refs"
-    PAPER_AUTHOR_AFFILIATION = "paper_author_affiliation"
+    PAPER_AUTHORS = "paper_authors"
     PAPER_FIELDS = "paper_fields"
     PAPER_SOURCES = "paper_sources"
-    PAPER_DETAILS = "paper_details"
-    PAPER_ABSTRACTS = "paper_abstracts"
-    PAPER_EXTERNAL_IDS = "paper_external_ids"
-    AFFILIATION_ASSOCIATIONS = "affiliation_associations"
-
-    # SciSciNet-v2 precomputed metric tables
-    NORMALIZED_CITATIONS = "normalized_citations"
-    HIT_PAPERS = "hit_papers"
-
-    # SciSciNet-v2 external linkage and metadata tables
-    LINK_NIH = "link_nih"
-    NIH_METADATA = "nih_metadata"
-    LINK_NSF = "link_nsf"
-    NSF_METADATA = "nsf_metadata"
-    LINK_PATENTS = "link_patents"
-    PATENTS_METADATA = "patents_metadata"
-    LINK_CLINICALTRIALS = "link_clinicaltrials"
-    CLINICALTRIALS_METADATA = "clinicaltrials_metadata"
-    LINK_NEWSFEED = "link_newsfeed"
-    NEWSFEED_METADATA = "newsfeed_metadata"
-    LINK_TWITTER = "link_twitter"
-    TWITTER_METADATA = "twitter_metadata"
-    LINK_NOBELLAUREATES = "link_nobellaureates"
+    PAPER_EMBEDDINGS = "paper_embeddings"
 
 
 class Cols:
-    """Canonical column name constants used across schemas, filters, metrics, and networks."""
+    """Canonical column name constants shared across schemas, filters, datasets, metrics, and networks."""
 
     # Paper core columns
     PAPER_ID = "paper_id"
@@ -88,7 +57,7 @@ class Cols:
     INSTITUTION_COUNT = "institution_count"
     VALID_ABSTRACT = "has_valid_abstract"
 
-    # Paper precomputed citation and impact columns
+    # Paper citation and impact columns
     C3 = "c3"
     C5 = "c5"
     C10 = "c10"
@@ -105,17 +74,6 @@ class Cols:
     HIT_5PCT = "hit_5pct"
     HIT_10PCT = "hit_10pct"
 
-    # Paper bibliographic details and external IDs
-    VOLUME = "volume"
-    ISSUE = "issue"
-    FIRST_PAGE = "first_page"
-    LAST_PAGE = "last_page"
-    PMID = "pmid"
-    PMCID = "pmcid"
-    ARXIV_ID = "arxiv_id"
-    WOS_UID = "wos_uid"
-    S2_CORPUS_ID = "s2_corpus_id"
-
     # Citation edge columns
     CITING_PAPER_ID = "citing_paper_id"
     CITED_PAPER_ID = "cited_paper_id"
@@ -131,14 +89,10 @@ class Cols:
     IS_CORRESPONDING = "is_corresponding"
     H_INDEX = "h_index"
     PRODUCTIVITY = "productivity"
-    AVERAGE_C10 = "average_c10"
-    AVERAGE_LOGC10 = "average_logc10"
 
     # Affiliation columns
     AFFILIATION_ID = "affiliation_id"
     AFFILIATION_NAME = "affiliation_name"
-    ASSOCIATED_AFFILIATION_ID = "associated_affiliation_id"
-    RELATIONSHIP = "relationship"
     ROR = "ror"
     COUNTRY_CODE = "country_code"
     AFFILIATION_TYPE = "affiliation_type"
@@ -152,35 +106,40 @@ class Cols:
     PUBLISHER = "publisher"
     IS_PRIMARY = "is_primary"
 
-    # Field / OpenAlex hierarchical topic columns (domain -> field -> subfield -> topic)
+    # Field / discipline / topic columns
     FIELD_ID = "field_id"
     FIELD_NAME = "field_name"
     FIELD_LEVEL = "field_level"
     FIELD_SCORE = "score"
     PARENT_FIELD_ID = "parent_field_id"
-    DOMAIN_ID = "domain_id"
-    DOMAIN_NAME = "domain_name"
-    SUBFIELD_ID = "subfield_id"
-    SUBFIELD_NAME = "subfield_name"
-    TOPIC_ID = "topic_id"
-    TOPIC_NAME = "topic_name"
 
-    # Funder columns
-    FUNDER_ID = "funder_id"
-    FUNDER_NAME = "funder_name"
-
-    # Linkage identifier columns
-    GRANT_ID = "grant_id"
-    PATENT_ID = "patent_id"
-    NCT_ID = "nct_id"
-    NEWS_ID = "news_id"
-    TWEET_ID = "tweet_id"
-    LAUREATE_ID = "laureate_id"
+    # Embedding columns
+    EMBEDDING = "embedding"
+    EMBEDDING_MODEL = "model"
 
 
-def _dtype_compatible(expected: pl.DataType, actual: pl.DataType) -> bool:
-    """Check whether `actual` is compatible with `expected` (allowing compatible integer/float widths)."""
+def _is_id_column(col: str) -> bool:
+    return col == "id" or col.endswith("_id")
+
+
+def _dtype_compatible(
+    expected: pl.DataType,
+    actual: pl.DataType,
+    *,
+    is_id: bool = False,
+    allow_null: bool = False,
+) -> bool:
+    """Check whether ``actual`` is compatible with ``expected`` in non-strict validation.
+
+    Allows compatible integer/float bit widths, ``String``/``Categorical`` interchange,
+    either integer or string identifiers on ``*_id`` columns, and ``List[Float*]`` or
+    fixed-size ``Array[Float*, D]`` vectors for embedding columns.
+    """
     if expected == actual:
+        return True
+    if allow_null and actual == pl.Null:
+        return True
+    if is_id and (actual.is_integer() or actual in (pl.String, pl.Categorical)):
         return True
     if expected.is_integer() and actual.is_integer():
         return True
@@ -188,12 +147,16 @@ def _dtype_compatible(expected: pl.DataType, actual: pl.DataType) -> bool:
         return True
     if expected == pl.String and actual in (pl.String, pl.Categorical):
         return True
+    if isinstance(expected, pl.List) and isinstance(actual, (pl.List, pl.Array)):
+        if expected.inner is not None and actual.inner is not None:
+            return _dtype_compatible(expected.inner, actual.inner)
+        return True
     return False
 
 
 @dataclass(frozen=True, slots=True)
-class TableSpec:
-    """Schema specification for a canonical `scisci` table."""
+class TableSchema:
+    """Canonical schema contract for a general-purpose `scisci` table."""
 
     name: TableName
     required_columns: Mapping[str, pl.DataType]
@@ -213,7 +176,7 @@ class TableSpec:
         *,
         strict_types: bool = False,
     ) -> list[str]:
-        """Validate a Polars schema against this table specification, returning error messages."""
+        """Validate a Polars schema against this table contract, returning error messages."""
         errors: list[str] = []
         for col, expected_dtype in self.required_columns.items():
             if col not in schema:
@@ -225,7 +188,7 @@ class TableSpec:
                     errors.append(
                         f"table '{self.name}': column '{col}' expected {expected_dtype}, got {actual_dtype}"
                     )
-            elif not _dtype_compatible(expected_dtype, actual_dtype):
+            elif not _dtype_compatible(expected_dtype, actual_dtype, is_id=_is_id_column(col)):
                 errors.append(
                     f"table '{self.name}': column '{col}' incompatible dtype {actual_dtype} (expected {expected_dtype})"
                 )
@@ -239,7 +202,12 @@ class TableSpec:
                     errors.append(
                         f"table '{self.name}': optional column '{col}' expected {expected_dtype}, got {actual_dtype}"
                     )
-            elif not _dtype_compatible(expected_dtype, actual_dtype):
+            elif not _dtype_compatible(
+                expected_dtype,
+                actual_dtype,
+                is_id=_is_id_column(col),
+                allow_null=True,
+            ):
                 errors.append(
                     f"table '{self.name}': optional column '{col}' incompatible dtype {actual_dtype} (expected {expected_dtype})"
                 )
@@ -252,7 +220,7 @@ class TableSpec:
         *,
         strict_types: bool = False,
     ) -> None:
-        """Raise :class:`SchemaValidationError` if `frame` does not satisfy this specification."""
+        """Raise :class:`SchemaValidationError` if ``frame`` does not satisfy this contract."""
         if isinstance(frame, pl.LazyFrame):
             schema: Mapping[str, pl.DataType] = frame.collect_schema()
         elif isinstance(frame, pl.DataFrame):
@@ -264,8 +232,8 @@ class TableSpec:
             raise SchemaValidationError("; ".join(errors))
 
 
-CANONICAL_SCHEMAS: dict[TableName, TableSpec] = {
-    TableName.PAPERS: TableSpec(
+CANONICAL_SCHEMAS: dict[TableName, TableSchema] = {
+    TableName.PAPERS: TableSchema(
         name=TableName.PAPERS,
         primary_key=(Cols.PAPER_ID,),
         description="Core publication records.",
@@ -276,6 +244,7 @@ CANONICAL_SCHEMAS: dict[TableName, TableSpec] = {
         optional_columns={
             Cols.DOI: pl.String(),
             Cols.TITLE: pl.String(),
+            Cols.ABSTRACT: pl.String(),
             Cols.PUBLICATION_DATE: pl.Date(),
             Cols.DOC_TYPE: pl.String(),
             Cols.LANGUAGE: pl.String(),
@@ -285,6 +254,7 @@ CANONICAL_SCHEMAS: dict[TableName, TableSpec] = {
             Cols.REFERENCE_COUNT: pl.Int64(),
             Cols.TEAM_SIZE: pl.Int32(),
             Cols.INSTITUTION_COUNT: pl.Int32(),
+            Cols.VALID_ABSTRACT: pl.Boolean(),
             Cols.C3: pl.Int32(),
             Cols.C5: pl.Int32(),
             Cols.C10: pl.Int32(),
@@ -296,10 +266,41 @@ CANONICAL_SCHEMAS: dict[TableName, TableSpec] = {
             Cols.WSB_MU: pl.Float64(),
             Cols.WSB_SIGMA: pl.Float64(),
             Cols.WSB_CINF: pl.Float64(),
-            Cols.VALID_ABSTRACT: pl.Boolean(),
+            Cols.NORMALIZED_CITATIONS: pl.Float64(),
+            Cols.HIT_1PCT: pl.Boolean(),
+            Cols.HIT_5PCT: pl.Boolean(),
+            Cols.HIT_10PCT: pl.Boolean(),
         },
     ),
-    TableName.AUTHORS: TableSpec(
+    TableName.PAPER_REFS: TableSchema(
+        name=TableName.PAPER_REFS,
+        primary_key=(Cols.CITING_PAPER_ID, Cols.CITED_PAPER_ID),
+        description="Directed citation edges (citing_paper_id -> cited_paper_id).",
+        required_columns={
+            Cols.CITING_PAPER_ID: pl.String(),
+            Cols.CITED_PAPER_ID: pl.String(),
+        },
+        optional_columns={
+            Cols.CITING_YEAR: pl.Int16(),
+            Cols.CITED_YEAR: pl.Int16(),
+            Cols.IS_SELF_CITATION: pl.Boolean(),
+        },
+    ),
+    TableName.PAPER_AUTHORS: TableSchema(
+        name=TableName.PAPER_AUTHORS,
+        primary_key=(Cols.PAPER_ID, Cols.AUTHOR_ID),
+        description="Paper-author incidence table with optional affiliation and position metadata.",
+        required_columns={
+            Cols.PAPER_ID: pl.String(),
+            Cols.AUTHOR_ID: pl.String(),
+        },
+        optional_columns={
+            Cols.AFFILIATION_ID: pl.String(),
+            Cols.AUTHOR_POSITION: pl.Int32(),
+            Cols.IS_CORRESPONDING: pl.Boolean(),
+        },
+    ),
+    TableName.AUTHORS: TableSchema(
         name=TableName.AUTHORS,
         primary_key=(Cols.AUTHOR_ID,),
         description="Disambiguated author entities.",
@@ -312,11 +313,9 @@ CANONICAL_SCHEMAS: dict[TableName, TableSpec] = {
             Cols.H_INDEX: pl.Int32(),
             Cols.PRODUCTIVITY: pl.Int32(),
             Cols.CITED_BY_COUNT: pl.Int64(),
-            Cols.AVERAGE_C10: pl.Float64(),
-            Cols.AVERAGE_LOGC10: pl.Float64(),
         },
     ),
-    TableName.AFFILIATIONS: TableSpec(
+    TableName.AFFILIATIONS: TableSchema(
         name=TableName.AFFILIATIONS,
         primary_key=(Cols.AFFILIATION_ID,),
         description="Institutional affiliation entities.",
@@ -332,7 +331,7 @@ CANONICAL_SCHEMAS: dict[TableName, TableSpec] = {
             Cols.CITED_BY_COUNT: pl.Int64(),
         },
     ),
-    TableName.SOURCES: TableSpec(
+    TableName.SOURCES: TableSchema(
         name=TableName.SOURCES,
         primary_key=(Cols.SOURCE_ID,),
         description="Publication venues (journals, conferences, repositories, books).",
@@ -349,10 +348,10 @@ CANONICAL_SCHEMAS: dict[TableName, TableSpec] = {
             Cols.IS_OPEN_ACCESS: pl.Boolean(),
         },
     ),
-    TableName.FIELDS: TableSpec(
+    TableName.FIELDS: TableSchema(
         name=TableName.FIELDS,
         primary_key=(Cols.FIELD_ID,),
-        description="Field and OpenAlex hierarchical topic taxonomy (domain -> field -> subfield -> topic).",
+        description="Field, discipline, or hierarchical topic taxonomy.",
         required_columns={
             Cols.FIELD_ID: pl.String(),
             Cols.FIELD_NAME: pl.String(),
@@ -360,56 +359,9 @@ CANONICAL_SCHEMAS: dict[TableName, TableSpec] = {
         optional_columns={
             Cols.FIELD_LEVEL: pl.Int8(),
             Cols.PARENT_FIELD_ID: pl.String(),
-            Cols.DOMAIN_ID: pl.String(),
-            Cols.DOMAIN_NAME: pl.String(),
-            Cols.SUBFIELD_ID: pl.String(),
-            Cols.SUBFIELD_NAME: pl.String(),
-            Cols.TOPIC_ID: pl.String(),
-            Cols.TOPIC_NAME: pl.String(),
         },
     ),
-    TableName.FUNDERS: TableSpec(
-        name=TableName.FUNDERS,
-        primary_key=(Cols.FUNDER_ID,),
-        description="Research funding agencies.",
-        required_columns={
-            Cols.FUNDER_ID: pl.String(),
-        },
-        optional_columns={
-            Cols.FUNDER_NAME: pl.String(),
-            Cols.COUNTRY_CODE: pl.String(),
-            Cols.ROR: pl.String(),
-        },
-    ),
-    TableName.PAPER_REFS: TableSpec(
-        name=TableName.PAPER_REFS,
-        primary_key=(Cols.CITING_PAPER_ID, Cols.CITED_PAPER_ID),
-        description="Directed citation edges (citing_paper_id -> cited_paper_id).",
-        required_columns={
-            Cols.CITING_PAPER_ID: pl.String(),
-            Cols.CITED_PAPER_ID: pl.String(),
-        },
-        optional_columns={
-            Cols.CITING_YEAR: pl.Int16(),
-            Cols.CITED_YEAR: pl.Int16(),
-            Cols.IS_SELF_CITATION: pl.Boolean(),
-        },
-    ),
-    TableName.PAPER_AUTHOR_AFFILIATION: TableSpec(
-        name=TableName.PAPER_AUTHOR_AFFILIATION,
-        primary_key=(Cols.PAPER_ID, Cols.AUTHOR_ID, Cols.AFFILIATION_ID),
-        description="Paper-author-affiliation incidence table.",
-        required_columns={
-            Cols.PAPER_ID: pl.String(),
-            Cols.AUTHOR_ID: pl.String(),
-        },
-        optional_columns={
-            Cols.AFFILIATION_ID: pl.String(),
-            Cols.AUTHOR_POSITION: pl.Int32(),
-            Cols.IS_CORRESPONDING: pl.Boolean(),
-        },
-    ),
-    TableName.PAPER_FIELDS: TableSpec(
+    TableName.PAPER_FIELDS: TableSchema(
         name=TableName.PAPER_FIELDS,
         primary_key=(Cols.PAPER_ID, Cols.FIELD_ID),
         description="Paper-to-field/topic assignment table.",
@@ -423,7 +375,7 @@ CANONICAL_SCHEMAS: dict[TableName, TableSpec] = {
             Cols.IS_PRIMARY: pl.Boolean(),
         },
     ),
-    TableName.PAPER_SOURCES: TableSpec(
+    TableName.PAPER_SOURCES: TableSchema(
         name=TableName.PAPER_SOURCES,
         primary_key=(Cols.PAPER_ID, Cols.SOURCE_ID),
         description="Paper-to-venue assignment table.",
@@ -436,174 +388,23 @@ CANONICAL_SCHEMAS: dict[TableName, TableSpec] = {
             Cols.IS_OPEN_ACCESS: pl.Boolean(),
         },
     ),
-    TableName.PAPER_DETAILS: TableSpec(
-        name=TableName.PAPER_DETAILS,
+    TableName.PAPER_EMBEDDINGS: TableSchema(
+        name=TableName.PAPER_EMBEDDINGS,
         primary_key=(Cols.PAPER_ID,),
-        description="Extended bibliographic pagination and issue metadata.",
+        description="Dense vector representations per publication.",
         required_columns={
             Cols.PAPER_ID: pl.String(),
+            Cols.EMBEDDING: pl.List(pl.Float32()),
         },
         optional_columns={
-            Cols.VOLUME: pl.String(),
-            Cols.ISSUE: pl.String(),
-            Cols.FIRST_PAGE: pl.String(),
-            Cols.LAST_PAGE: pl.String(),
+            Cols.EMBEDDING_MODEL: pl.String(),
         },
-    ),
-    TableName.PAPER_ABSTRACTS: TableSpec(
-        name=TableName.PAPER_ABSTRACTS,
-        primary_key=(Cols.PAPER_ID,),
-        description="Paper titles and reconstructed plain-text abstracts.",
-        required_columns={
-            Cols.PAPER_ID: pl.String(),
-        },
-        optional_columns={
-            Cols.TITLE: pl.String(),
-            Cols.ABSTRACT: pl.String(),
-        },
-    ),
-    TableName.PAPER_EXTERNAL_IDS: TableSpec(
-        name=TableName.PAPER_EXTERNAL_IDS,
-        primary_key=(Cols.PAPER_ID,),
-        description="Crosswalk between canonical paper IDs and external registries (DOI, PMID, PMCID, arXiv, WOS, S2).",
-        required_columns={
-            Cols.PAPER_ID: pl.String(),
-        },
-        optional_columns={
-            Cols.DOI: pl.String(),
-            Cols.PMID: pl.String(),
-            Cols.PMCID: pl.String(),
-            Cols.ARXIV_ID: pl.String(),
-            Cols.WOS_UID: pl.String(),
-            Cols.S2_CORPUS_ID: pl.Int64(),
-        },
-    ),
-    TableName.AFFILIATION_ASSOCIATIONS: TableSpec(
-        name=TableName.AFFILIATION_ASSOCIATIONS,
-        primary_key=(Cols.AFFILIATION_ID, Cols.ASSOCIATED_AFFILIATION_ID),
-        description="Parent/child/related affiliation hierarchy.",
-        required_columns={
-            Cols.AFFILIATION_ID: pl.String(),
-            Cols.ASSOCIATED_AFFILIATION_ID: pl.String(),
-        },
-        optional_columns={
-            Cols.RELATIONSHIP: pl.String(),
-        },
-    ),
-    TableName.NORMALIZED_CITATIONS: TableSpec(
-        name=TableName.NORMALIZED_CITATIONS,
-        primary_key=(Cols.PAPER_ID, Cols.FIELD_ID),
-        description="Precomputed field-year normalized citation counts (e.g., SciSciNet-v2 level 0/1).",
-        required_columns={
-            Cols.PAPER_ID: pl.String(),
-            Cols.FIELD_ID: pl.String(),
-            Cols.NORMALIZED_CITATIONS: pl.Float64(),
-        },
-        optional_columns={
-            Cols.YEAR: pl.Int16(),
-            Cols.FIELD_LEVEL: pl.Int8(),
-        },
-    ),
-    TableName.HIT_PAPERS: TableSpec(
-        name=TableName.HIT_PAPERS,
-        primary_key=(Cols.PAPER_ID, Cols.FIELD_ID),
-        description="Precomputed top-1%/5%/10% hit-paper indicators by field and year.",
-        required_columns={
-            Cols.PAPER_ID: pl.String(),
-            Cols.FIELD_ID: pl.String(),
-        },
-        optional_columns={
-            Cols.YEAR: pl.Int16(),
-            Cols.FIELD_LEVEL: pl.Int8(),
-            Cols.HIT_1PCT: pl.Boolean(),
-            Cols.HIT_5PCT: pl.Boolean(),
-            Cols.HIT_10PCT: pl.Boolean(),
-        },
-    ),
-    TableName.LINK_NIH: TableSpec(
-        name=TableName.LINK_NIH,
-        primary_key=(Cols.PAPER_ID, Cols.GRANT_ID),
-        description="SciSciNet-v2 paper-to-NIH grant linkage.",
-        required_columns={Cols.PAPER_ID: pl.String(), Cols.GRANT_ID: pl.String()},
-    ),
-    TableName.NIH_METADATA: TableSpec(
-        name=TableName.NIH_METADATA,
-        primary_key=(Cols.GRANT_ID,),
-        description="NIH grant metadata.",
-        required_columns={Cols.GRANT_ID: pl.String()},
-    ),
-    TableName.LINK_NSF: TableSpec(
-        name=TableName.LINK_NSF,
-        primary_key=(Cols.PAPER_ID, Cols.GRANT_ID),
-        description="SciSciNet-v2 paper-to-NSF grant linkage.",
-        required_columns={Cols.PAPER_ID: pl.String(), Cols.GRANT_ID: pl.String()},
-    ),
-    TableName.NSF_METADATA: TableSpec(
-        name=TableName.NSF_METADATA,
-        primary_key=(Cols.GRANT_ID,),
-        description="NSF award metadata.",
-        required_columns={Cols.GRANT_ID: pl.String()},
-    ),
-    TableName.LINK_PATENTS: TableSpec(
-        name=TableName.LINK_PATENTS,
-        primary_key=(Cols.PAPER_ID, Cols.PATENT_ID),
-        description="SciSciNet-v2 paper-to-patent citation linkage.",
-        required_columns={Cols.PAPER_ID: pl.String(), Cols.PATENT_ID: pl.String()},
-    ),
-    TableName.PATENTS_METADATA: TableSpec(
-        name=TableName.PATENTS_METADATA,
-        primary_key=(Cols.PATENT_ID,),
-        description="Patent metadata.",
-        required_columns={Cols.PATENT_ID: pl.String()},
-    ),
-    TableName.LINK_CLINICALTRIALS: TableSpec(
-        name=TableName.LINK_CLINICALTRIALS,
-        primary_key=(Cols.PAPER_ID, Cols.NCT_ID),
-        description="SciSciNet-v2 paper-to-ClinicalTrials.gov linkage.",
-        required_columns={Cols.PAPER_ID: pl.String(), Cols.NCT_ID: pl.String()},
-    ),
-    TableName.CLINICALTRIALS_METADATA: TableSpec(
-        name=TableName.CLINICALTRIALS_METADATA,
-        primary_key=(Cols.NCT_ID,),
-        description="Clinical trial metadata.",
-        required_columns={Cols.NCT_ID: pl.String()},
-    ),
-    TableName.LINK_NEWSFEED: TableSpec(
-        name=TableName.LINK_NEWSFEED,
-        primary_key=(Cols.PAPER_ID, Cols.NEWS_ID),
-        description="SciSciNet-v2 paper-to-news mention linkage.",
-        required_columns={Cols.PAPER_ID: pl.String(), Cols.NEWS_ID: pl.String()},
-    ),
-    TableName.NEWSFEED_METADATA: TableSpec(
-        name=TableName.NEWSFEED_METADATA,
-        primary_key=(Cols.NEWS_ID,),
-        description="News mention metadata.",
-        required_columns={Cols.NEWS_ID: pl.String()},
-    ),
-    TableName.LINK_TWITTER: TableSpec(
-        name=TableName.LINK_TWITTER,
-        primary_key=(Cols.PAPER_ID, Cols.TWEET_ID),
-        description="SciSciNet-v2 paper-to-social-media mention linkage.",
-        required_columns={Cols.PAPER_ID: pl.String(), Cols.TWEET_ID: pl.String()},
-    ),
-    TableName.TWITTER_METADATA: TableSpec(
-        name=TableName.TWITTER_METADATA,
-        primary_key=(Cols.TWEET_ID,),
-        description="Social-media mention metadata.",
-        required_columns={Cols.TWEET_ID: pl.String()},
-    ),
-    TableName.LINK_NOBELLAUREATES: TableSpec(
-        name=TableName.LINK_NOBELLAUREATES,
-        primary_key=(Cols.PAPER_ID, Cols.LAUREATE_ID),
-        description="SciSciNet-v2 Nobel laureate publication linkage.",
-        required_columns={Cols.PAPER_ID: pl.String(), Cols.LAUREATE_ID: pl.String()},
-        optional_columns={Cols.AUTHOR_ID: pl.String()},
     ),
 }
 
 
-def get_table_spec(table: TableName | str) -> TableSpec:
-    """Look up the canonical :class:`TableSpec` for `table`."""
+def get_table_schema(table: TableName | str) -> TableSchema:
+    """Look up the canonical :class:`TableSchema` for ``table``."""
     key = table if isinstance(table, TableName) else TableName(table)
     return CANONICAL_SCHEMAS[key]
 
@@ -614,17 +415,16 @@ def validate_table(
     *,
     strict_types: bool = False,
 ) -> None:
-    """Validate `frame` against the canonical schema for `table`."""
-    get_table_spec(table).assert_valid(frame, strict_types=strict_types)
+    """Validate ``frame`` against the canonical schema for ``table``."""
+    get_table_schema(table).assert_valid(frame, strict_types=strict_types)
 
 
 @dataclass(frozen=True, slots=True)
 class ColumnMapping:
-    """Declarative lazy column rename, type cast, and default mapping for any datasource.
+    """Declarative lazy column rename, type cast, and default mapping for any tabular input.
 
-    Maps source-specific column names (e.g., SciSciNet-v2 `paperid`/`doctype`, OpenAlex
-    `id`/`publication_year`, or arbitrary `CustomDataset` headers) into canonical `scisci`
-    column names without materializing data.
+    Maps arbitrary source column names (e.g., ``paperid``/``doctype``, ``publication_year``,
+    or custom headers) into canonical ``scisci`` column names without materializing data.
     """
 
     rename: Mapping[str, str] = field(default_factory=dict)
@@ -632,7 +432,7 @@ class ColumnMapping:
     defaults: Mapping[str, Any] = field(default_factory=dict)
 
     def resolve_column(self, canonical_name: str) -> str:
-        """Return the raw source column name corresponding to `canonical_name`, if mapped."""
+        """Return the raw source column name corresponding to ``canonical_name``, if mapped."""
         for raw, canonical in self.rename.items():
             if canonical == canonical_name:
                 return raw
@@ -643,7 +443,7 @@ class ColumnMapping:
         return {canonical: raw for raw, canonical in self.rename.items()}
 
     def apply(self, lf: pl.LazyFrame, *, strict: bool = False) -> pl.LazyFrame:
-        """Apply renames, casts, and missing-column defaults lazily to `lf`."""
+        """Apply renames, casts, and missing-column defaults lazily to ``lf``."""
         schema = lf.collect_schema()
         existing = set(schema.names())
 
@@ -662,7 +462,7 @@ class ColumnMapping:
         for col, dtype in self.casts.items():
             if col in renamed_names:
                 cast_exprs.append(pl.col(col).cast(dtype, strict=strict))
-            elif strict:
+            elif strict and col not in self.defaults:
                 raise SchemaValidationError(f"cast target column '{col}' not found in LazyFrame")
 
         for col, default_val in self.defaults.items():
@@ -680,12 +480,11 @@ class ColumnMapping:
 
 __all__ = [
     "CANONICAL_SCHEMAS",
-    "DATASOURCE_NAMES",
     "Cols",
     "ColumnMapping",
     "SchemaValidationError",
     "TableName",
-    "TableSpec",
-    "get_table_spec",
+    "TableSchema",
+    "get_table_schema",
     "validate_table",
 ]
