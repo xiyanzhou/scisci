@@ -238,8 +238,8 @@ class TestPublicationMetricsE2E(unittest.TestCase):
         # Sleeping Beauty: both joined-from-papers and pre-joined citing_year paths
         papers = pl.DataFrame(
             {
-                Cols.PAPER_ID: ["P1", "P2", "P3"] + [f"C{i}" for i in range(10)],
-                Cols.YEAR: [2000, 2000, None] + [2005] * 10,
+                Cols.PAPER_ID: ["P1", "P2", "P3", *(f"C{i}" for i in range(10))],
+                Cols.YEAR: [2000, 2000, None, *[2005] * 10],
             }
         )
         refs = pl.DataFrame(

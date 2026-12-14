@@ -14,8 +14,8 @@ from __future__ import annotations
 import ast
 import inspect
 import math
-from pathlib import Path
 import unittest
+from pathlib import Path
 from typing import Any
 
 import polars as pl
@@ -325,7 +325,9 @@ class TestGraphBindings(unittest.TestCase):
                 pa_author_ids=pa_a,
             )
         )
-        pairs = set(zip(sub["citing_paper_id"].to_list(), sub["cited_paper_id"].to_list()))
+        pairs = set(
+            zip(sub["citing_paper_id"].to_list(), sub["cited_paper_id"].to_list(), strict=True)
+        )
         self.assertEqual(pairs, {("P2", "P1"), ("P3", "P2")})
 
         # Temporal citation subgraph with focus_constraint="citing"
@@ -404,7 +406,7 @@ class TestGraphBindings(unittest.TestCase):
         self.assertGreater(pr_meta["iterations"], 0)
         a = 0.85
         denom = 1.0 + (1.0 + a) + (1.0 + a + a * a)
-        scores = dict(zip(pr_df["node_id"].to_list(), pr_df["score"].to_list()))
+        scores = dict(zip(pr_df["node_id"].to_list(), pr_df["score"].to_list(), strict=True))
         self.assertAlmostEqual(scores["A"], 1.0 / denom, places=9)
         self.assertAlmostEqual(scores["B"], (1.0 + a) / denom, places=9)
         self.assertAlmostEqual(scores["C"], (1.0 + a + a * a) / denom, places=9)
@@ -420,7 +422,7 @@ class TestGraphBindings(unittest.TestCase):
         )
         ev_df = pl.DataFrame(ev_tbl)
         self.assertTrue(ev_meta["converged"])
-        ev_map = dict(zip(ev_df["node_id"].to_list(), ev_df["score"].to_list()))
+        ev_map = dict(zip(ev_df["node_id"].to_list(), ev_df["score"].to_list(), strict=True))
         self.assertAlmostEqual(ev_map[0], ev_map[1], places=8)
         self.assertAlmostEqual(ev_map[3], 0.0, places=8)
 
@@ -437,6 +439,7 @@ class TestGraphBindings(unittest.TestCase):
             c_src, c_dst, node_ids=c_nodes, mode="strong"
         )
         self.assertEqual(cc_s_meta["num_components"], 3)
+        self.assertEqual(pl.DataFrame(cc_s_tbl).height, 5)
         lcc_s = pl.from_arrow(
             _core.largest_connected_component(c_src, c_dst, node_ids=c_nodes, mode="strong")
         )
@@ -464,7 +467,9 @@ class TestGraphBindings(unittest.TestCase):
         lv_df = pl.DataFrame(lv_tbl)
         self.assertEqual(lv_meta["num_communities"], 2)
         self.assertGreater(lv_meta["modularity"], 0.4)
-        comm_map = dict(zip(lv_df["node_id"].to_list(), lv_df["community_id"].to_list()))
+        comm_map = dict(
+            zip(lv_df["node_id"].to_list(), lv_df["community_id"].to_list(), strict=True)
+        )
         self.assertEqual(len({comm_map[f"V{i}"] for i in range(4)}), 1)
         self.assertEqual(len({comm_map[f"V{i}"] for i in range(4, 8)}), 1)
         self.assertNotEqual(comm_map["V0"], comm_map["V4"])
@@ -506,7 +511,9 @@ class TestGraphBindings(unittest.TestCase):
         kc_nodes = pl.Series([0, 1, 2, 3, 4, 5], dtype=pl.Int64)
         kc_tbl, kc_meta = _core.k_core_decomposition(kc_src, kc_dst, node_ids=kc_nodes)
         kc_df = pl.DataFrame(kc_tbl)
-        kc_map = dict(zip(kc_df["node_id"].to_list(), kc_df["core_number"].to_list()))
+        kc_map = dict(
+            zip(kc_df["node_id"].to_list(), kc_df["core_number"].to_list(), strict=True)
+        )
         self.assertEqual(kc_meta["max_core"], 3)
         self.assertEqual(kc_map, {0: 3, 1: 3, 2: 3, 3: 3, 4: 1, 5: 0})
 
@@ -851,7 +858,9 @@ class TestMetricsBindings(unittest.TestCase):
             )
         )
         _assert_no_nan_floats(rs_ref)
-        rs_map = dict(zip(rs_ref["paper_id"].to_list(), rs_ref["rao_stirling"].to_list()))
+        rs_map = dict(
+            zip(rs_ref["paper_id"].to_list(), rs_ref["rao_stirling"].to_list(), strict=True)
+        )
         expected_d = 1.0 - 1.0 / math.sqrt(2.0)
         self.assertAlmostEqual(rs_map["P3"], expected_d * 0.25, places=12)
         self.assertAlmostEqual(rs_map["P4"], 0.0, places=12)
@@ -986,20 +995,30 @@ class TestMetricsBindings(unittest.TestCase):
         q_df = pl.DataFrame(_core.compute_q_factor(e_ids, cites_i, baseline="zero"))
         q_fixed = pl.DataFrame(_core.compute_q_factor(e_ids, cites_f, baseline="fixed", mu_p=0.0))
 
-        self.assertEqual(dict(zip(h_df["entity_id"], h_df["h_index"])), {"A1": 4, "A2": 0})
-        self.assertEqual(dict(zip(g_df["entity_id"], g_df["g_index"])), {"A1": 5, "A2": 0})
-        self.assertEqual(dict(zip(c_df["entity_id"], c_df["c_index"])), {"A1": 10, "A2": 0})
-        self.assertAlmostEqual(
-            dict(zip(cf_df["entity_id"], cf_df["c_index"]))["A1"], 10.5, places=12
+        self.assertEqual(
+            dict(zip(h_df["entity_id"], h_df["h_index"], strict=True)), {"A1": 4, "A2": 0}
         )
-        self.assertEqual(dict(zip(p_df["entity_id"], p_df["p_index"])), {"A1": 5, "A2": 0})
+        self.assertEqual(
+            dict(zip(g_df["entity_id"], g_df["g_index"], strict=True)), {"A1": 5, "A2": 0}
+        )
+        self.assertEqual(
+            dict(zip(c_df["entity_id"], c_df["c_index"], strict=True)), {"A1": 10, "A2": 0}
+        )
+        self.assertAlmostEqual(
+            dict(zip(cf_df["entity_id"], cf_df["c_index"], strict=True))["A1"], 10.5, places=12
+        )
+        self.assertEqual(
+            dict(zip(p_df["entity_id"], p_df["p_index"], strict=True)), {"A1": 5, "A2": 0}
+        )
 
         _assert_no_nan_floats(q_df)
-        q_map = dict(zip(q_df["entity_id"], q_df["q_factor"]))
+        q_map = dict(zip(q_df["entity_id"], q_df["q_factor"], strict=True))
         expected_q = (10 * 8 * 5 * 4 * 3) ** (1.0 / 5.0)
         self.assertAlmostEqual(q_map["A1"], expected_q, places=10)
         self.assertIsNone(q_map["A2"])
-        self.assertIsNone(dict(zip(q_fixed["entity_id"], q_fixed["q_factor"]))["A2"])
+        self.assertIsNone(
+            dict(zip(q_fixed["entity_id"], q_fixed["q_factor"], strict=True))["A2"]
+        )
 
     def test_career_hotstreak_and_productivity_trajectory(self) -> None:
         # Author A1: clear elevated hot streak in middle of 20-paper career
@@ -1037,8 +1056,8 @@ class TestMetricsBindings(unittest.TestCase):
         traj_df = pl.DataFrame(
             _core.yearly_productivity_trajectory(
                 pl.Series(["A1"] * 11 + ["A_SHORT"] * 2),
-                pl.Series(ty + [2020, 2021], dtype=pl.Int16),
-                pl.Series(tc + [1.0, 2.0]),
+                pl.Series([*ty, 2020, 2021], dtype=pl.Int16),
+                pl.Series([*tc, 1.0, 2.0]),
             )
         )
         _assert_no_nan_floats(traj_df)
@@ -1064,7 +1083,7 @@ class TestMetricsBindings(unittest.TestCase):
             _core.credit_share(citing, cited, pa_p, pa_a, pl.Series(["P0"]), normed=True)
         )
         _assert_no_nan_floats(cs)
-        cs_map = dict(zip(cs["author_id"].to_list(), cs["credit_share"].to_list()))
+        cs_map = dict(zip(cs["author_id"].to_list(), cs["credit_share"].to_list(), strict=True))
         self.assertAlmostEqual(cs_map["A1"], 0.75, places=12)
         self.assertAlmostEqual(cs_map["A2"], 0.25, places=12)
 
@@ -1080,7 +1099,7 @@ class TestMetricsBindings(unittest.TestCase):
         )
         diff_df = pl.DataFrame(diff_tbl)
         self.assertTrue(diff_meta["converged"])
-        d_map = dict(zip(diff_df["author_id"].to_list(), diff_df["credit"].to_list()))
+        d_map = dict(zip(diff_df["author_id"].to_list(), diff_df["credit"].to_list(), strict=True))
         self.assertAlmostEqual(sum(d_map.values()), 1.0, places=9)
         self.assertGreater(d_map["A1"], d_map["A2"])
 
@@ -1457,7 +1476,9 @@ class TestMetricsBindings(unittest.TestCase):
             )
         )
         self.assertEqual(h_i["entity_id"].dtype, pl.Int64)
-        self.assertEqual(dict(zip(h_i["entity_id"], h_i["h_index"])), {10: 2, 20: 1})
+        self.assertEqual(
+            dict(zip(h_i["entity_id"], h_i["h_index"], strict=True)), {10: 2, 20: 1}
+        )
 
     def test_empty_inputs_across_metrics(self) -> None:
         es = pl.Series([], dtype=pl.String)

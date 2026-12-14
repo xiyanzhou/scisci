@@ -427,6 +427,7 @@ class TestNetworkAnalysisE2E(unittest.TestCase):
             cyc, nodes=["N0", "N1", "N2", "N3", "N4"], mode="strong", return_meta=True
         )
         self.assertEqual(cc_s_meta["num_components"], 3)
+        self.assertEqual(cc_s.height, 5)
 
         lcc_nodes = networks.largest_connected_component(
             cyc.lazy(), nodes=["N0", "N1", "N2", "N3", "N4"], mode="strong"

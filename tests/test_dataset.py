@@ -540,8 +540,8 @@ class TestPreprocessingPipelines(unittest.TestCase):
         # Inclusive: top 20% (threshold = 2.0):
         # W0: r_lt=0 < 2 -> True; W1, W2: r_lt=1 < 2 -> True; W3..W9: r_lt>=3 -> False
         inc = ds.hit_papers(percentiles=(0.10, 0.20, 0.90), tie_policy="inclusive").sort(Cols.PAPER_ID).collect(engine="streaming")
-        self.assertEqual(inc["hit_10pct"].to_list(), [True] + [False] * 9)
-        self.assertEqual(inc["hit_20pct"].to_list(), [True, True, True] + [False] * 7)
+        self.assertEqual(inc["hit_10pct"].to_list(), [True, *[False] * 9])
+        self.assertEqual(inc["hit_20pct"].to_list(), [True, True, True, *[False] * 7])
         # Uncited papers W8, W9 must NEVER be hits even at top 90%!
         self.assertEqual(inc["hit_90pct"].to_list()[-2:], [False, False])
 

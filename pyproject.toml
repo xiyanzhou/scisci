@@ -39,6 +39,11 @@ dependencies = [
     "pyarrow>=16.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/xiyanzhou/scisci"
+Repository = "https://github.com/xiyanzhou/scisci"
+Issues = "https://github.com/xiyanzhou/scisci/issues"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",

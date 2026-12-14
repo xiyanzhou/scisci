@@ -10,7 +10,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
-repository = "https://github.com/scisci/scisci"
+repository = "https://github.com/xiyanzhou/scisci"
 
 [workspace.dependencies]
 scisci-core = { path = "crates/scisci-core" }

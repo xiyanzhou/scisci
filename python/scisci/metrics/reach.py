@@ -116,12 +116,11 @@ def field_diversity(
             f"cross_field_mode must be one of {sorted(_VALID_CROSS_FIELD_MODES)}, "
             f"got {cross_field_mode!r}"
         )
-    if cite_window is not None:
-        if len(cite_window) != 2 or cite_window[0] > cite_window[1]:
-            raise ValueError(
-                f"cite_window must be a (min_lag, max_lag) pair with min_lag <= max_lag, "
-                f"got {cite_window!r}"
-            )
+    if cite_window is not None and (len(cite_window) != 2 or cite_window[0] > cite_window[1]):
+        raise ValueError(
+            f"cite_window must be a (min_lag, max_lag) pair with min_lag <= max_lag, "
+            f"got {cite_window!r}"
+        )
 
     refs_lf = _to_lazy(paper_refs)
     pf_lf = _to_lazy(paper_fields)

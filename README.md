@@ -1,6 +1,6 @@
 # scisci
 
-[![CI](https://github.com/scisci/scisci/actions/workflows/ci.yml/badge.svg)](https://github.com/scisci/scisci/actions/workflows/ci.yml)
+[![CI](https://github.com/xiyanzhou/scisci/actions/workflows/ci.yml/badge.svg)](https://github.com/xiyanzhou/scisci/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -58,7 +58,7 @@ pip install scisci
 ### Build from Source (Rust >= 1.88 + `maturin`)
 
 ```bash
-git clone https://github.com/scisci/scisci.git
+git clone https://github.com/xiyanzhou/scisci.git
 cd scisci
 pip install maturin polars pyarrow
 maturin develop --release

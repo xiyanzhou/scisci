@@ -468,10 +468,9 @@ class Dataset:
             raise ValueError(
                 f"ref_filter_mode must be one of {sorted(_VALID_REF_FILTER_MODES)}, got {mode!r}"
             )
-        if replace or self._filters is None or flt is None:
-            new_filter = flt
-        else:
-            new_filter = self._filters & flt
+        new_filter = (
+            flt if replace or self._filters is None or flt is None else self._filters & flt
+        )
         return Dataset(
             self._specs,
             filters=new_filter,

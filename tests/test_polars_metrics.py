@@ -173,10 +173,8 @@ class TestHitMetrics(unittest.TestCase):
         # Skewed distribution with heavy ties + all-tied cohort + singleton cohort
         papers = pl.DataFrame(
             {
-                Cols.PAPER_ID: [f"A{i}" for i in range(7)]
-                + [f"B{i}" for i in range(4)]
-                + ["C0"],
-                Cols.YEAR: [2020] * 7 + [2021] * 4 + [2022],
+                Cols.PAPER_ID: [*(f"A{i}" for i in range(7)), *(f"B{i}" for i in range(4)), "C0"],
+                Cols.YEAR: [*[2020] * 7, *[2021] * 4, 2022],
                 "citation_count": [0, 0, 0, 5, 5, 10, 100, 3, 3, 3, 3, 42],
             }
         )
@@ -237,8 +235,8 @@ class TestHitMetrics(unittest.TestCase):
         )
         pf = pl.DataFrame(
             {
-                Cols.PAPER_ID: [f"W{i}" for i in range(10)] + ["W0", "W1"],
-                Cols.FIELD_ID: ["F1"] * 10 + ["F2", "F2"],
+                Cols.PAPER_ID: [*(f"W{i}" for i in range(10)), "W0", "W1"],
+                Cols.FIELD_ID: [*["F1"] * 10, "F2", "F2"],
             }
         )
 
@@ -259,8 +257,8 @@ class TestHitMetrics(unittest.TestCase):
         self.assertIn("hit_2.5pct", inc_df.columns)
 
         f1_inc = inc_df.filter(pl.col(Cols.FIELD_ID) == "F1").sort(Cols.PAPER_ID)
-        self.assertEqual(f1_inc["hit_10pct"].to_list(), [True] + [False] * 9)
-        self.assertEqual(f1_inc["hit_20pct"].to_list(), [True, True, True] + [False] * 7)
+        self.assertEqual(f1_inc["hit_10pct"].to_list(), [True, *[False] * 9])
+        self.assertEqual(f1_inc["hit_20pct"].to_list(), [True, True, True, *[False] * 7])
         # Uncited W8, W9 must NOT be inclusive hits even at 90%
         self.assertEqual(f1_inc["hit_90pct"].to_list()[-2:], [False, False])
 
@@ -1134,18 +1132,30 @@ class TestJournalMetrics(unittest.TestCase):
 
         papers = pl.DataFrame(
             {
-                Cols.PAPER_ID: [f"P{i}" for i in range(10)]
-                + ["P_SOLO", "P_NEW", "P_NOFCR", "P_CONST1", "P_CONST2"],
-                Cols.YEAR: [2020] * 10 + [2022, 2024, 2020, 2021, 2021],
-                "citation_count": cites_2020 + [10, 5, 20, 6, 12],
-                "jcr2": [0.0] * 10 + [0.0, 0.0, 5.0, 0.0, 0.0],
+                Cols.PAPER_ID: [
+                    *(f"P{i}" for i in range(10)),
+                    "P_SOLO",
+                    "P_NEW",
+                    "P_NOFCR",
+                    "P_CONST1",
+                    "P_CONST2",
+                ],
+                Cols.YEAR: [*[2020] * 10, 2022, 2024, 2020, 2021, 2021],
+                "citation_count": [*cites_2020, 10, 5, 20, 6, 12],
+                "jcr2": [*[0.0] * 10, 0.0, 0.0, 5.0, 0.0, 0.0],
             }
         )
         fcr_tbl = pl.DataFrame(
             {
-                Cols.PAPER_ID: [f"P{i}" for i in range(10)]
-                + ["P_SOLO", "P_NEW", "P_NOFCR", "P_CONST1", "P_CONST2"],
-                "fcr": fcrs_2020 + [3.5, 4.0, None, 2.0, 2.0],
+                Cols.PAPER_ID: [
+                    *(f"P{i}" for i in range(10)),
+                    "P_SOLO",
+                    "P_NEW",
+                    "P_NOFCR",
+                    "P_CONST1",
+                    "P_CONST2",
+                ],
+                "fcr": [*fcrs_2020, 3.5, 4.0, None, 2.0, 2.0],
             }
         )
 
