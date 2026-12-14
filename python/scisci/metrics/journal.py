@@ -1,10 +1,8 @@
-"""Venue productivity, Journal Impact Factor (JIF), and Relative Citation Ratio (RCR) metrics.
+"""Venue productivity, h-index, Journal Impact Factor (JIF), and RCR metrics.
 
-Pure-Polars streaming implementations covering:
-
-- ``journal_productivity`` and ``journal_yearly_productivity``
-- ``journal_impact_factor`` (Garfield 1972 / Clarivate JCR 2-yr, 5-yr, or custom window)
-- ``compute_rcr_from_fcr`` (Hutchins et al. 2016 *PLOS Biology* / NIH iCite ACR, ECR, RCR)
+Combines pure-Polars streaming implementations (``journal_productivity``,
+``journal_yearly_productivity``, ``journal_impact_factor``, ``compute_rcr_from_fcr``)
+with the zero-copy Rust-backed ``journal_h_index`` kernel.
 """
 
 from __future__ import annotations
@@ -14,6 +12,7 @@ from typing import Any, Literal
 
 import polars as pl
 
+from scisci._bridge import _get_core, _schema_of, _to_df
 from scisci.metrics._polars import (
     Frame,
     _focus_ids_lazy,
@@ -653,9 +652,74 @@ def compute_rcr_from_fcr(
     )
 
 
+def journal_h_index(
+    papers: Frame,
+    *,
+    paper_sources: Frame | None = None,
+    source_col: str = Cols.SOURCE_ID,
+    paper_col: str = Cols.PAPER_ID,
+    citation_col: str = "citation_count",
+) -> pl.DataFrame:
+    """Compute Hirsch's h-index per publication venue (``source_id``) in Rust.
+
+    Accepts either ``papers`` containing ``source_col`` or a separate ``paper_sources``
+    mapping table joined lazily on ``paper_col``.
+
+    Returns columns ``[source_id, h_index]``.
+    """
+    core = _get_core()
+    p_lf = _to_lazy(papers)
+    p_schema = _schema_of(p_lf)
+    resolved_cit = _resolve_metric_col(p_schema, citation_col, table_name="papers")
+
+    if paper_sources is not None:
+        ps_lf = _to_lazy(paper_sources)
+        _require_columns(p_lf, [paper_col], table_name="papers")
+        _require_columns(ps_lf, [paper_col, source_col], table_name="paper_sources")
+        p_clean = (
+            p_lf.select(pl.col(paper_col), pl.col(resolved_cit).alias("_cit"))
+            .filter(pl.col(paper_col).is_not_null())
+            .unique(subset=[paper_col], keep="last")
+        )
+        ps_clean = (
+            ps_lf.select(pl.col(paper_col), pl.col(source_col))
+            .filter(pl.col(paper_col).is_not_null() & pl.col(source_col).is_not_null())
+            .unique(subset=[paper_col, source_col])
+        )
+        df = (
+            ps_clean.join(p_clean, on=paper_col, how="inner")
+            .select(pl.col(source_col), pl.col("_cit"))
+            .collect(engine="streaming")
+        )
+    else:
+        _require_columns(p_lf, [source_col], table_name="papers")
+        if paper_col in p_schema:
+            df = (
+                p_lf.select(
+                    pl.col(source_col),
+                    pl.col(paper_col),
+                    pl.col(resolved_cit).alias("_cit"),
+                )
+                .filter(pl.col(source_col).is_not_null() & pl.col(paper_col).is_not_null())
+                .unique(subset=[source_col, paper_col], keep="last")
+                .select(pl.col(source_col), pl.col("_cit"))
+                .collect(engine="streaming")
+            )
+        else:
+            df = (
+                p_lf.select(pl.col(source_col), pl.col(resolved_cit).alias("_cit"))
+                .filter(pl.col(source_col).is_not_null())
+                .collect(engine="streaming")
+            )
+
+    tbl = core.compute_h_index(df[source_col], df["_cit"])
+    return _to_df(tbl, {"entity_id": source_col})
+
+
 __all__ = [
     "RcrRegression",
     "compute_rcr_from_fcr",
+    "journal_h_index",
     "journal_impact_factor",
     "journal_productivity",
     "journal_yearly_productivity",

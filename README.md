@@ -27,7 +27,7 @@ flowchart LR
     DATA["Any Parquet / Arrow / CSV / NDJSON\n(SciSciNet-v2, OpenAlex, S2AG, WoS, custom)"]
     subgraph PY["Python Layer (python/scisci)"]
         DS["Dataset & TableSpec\n(LazyFrame + ColumnMapping + Filter pushdown)"]
-        POLARS["Streaming Polars Metrics\n(Hit series, MNCS, Ref Age, Team Age, JIF, RCR)"]
+        POLARS["Polars-Native API (scisci.metrics & scisci.networks)\n(Streaming Polars + Zero-Copy Rust Wrappers)"]
     end
     subgraph BRIDGE["Arrow C Data Interface (crates/scisci-py)"]
         ARROW["PyO3 abi3-py311 + pyo3-arrow\n(Zero-copy Utf8View/Int/FixedSizeList, py.detach)"]
@@ -80,15 +80,15 @@ scisci-core = "0.1"
 ```python
 import polars as pl
 from scisci import ColumnMapping, Dataset, TableSpec, doc_type, year
-from scisci.metrics.hit import (
+from scisci.metrics import (
     career_hit_timing,
+    field_diversity,
     group_impact_summary,
     hit_papers,
     normalized_citations,
+    reference_age_stats,
+    team_career_age,
 )
-from scisci.metrics.reach import field_diversity
-from scisci.metrics.reference_age import reference_age_stats
-from scisci.metrics.team import team_career_age
 
 # Zero-adapter loading: map any raw column names lazily with Parquet predicate pushdown
 ds = Dataset(
@@ -117,91 +117,73 @@ ds = Dataset(
             "sciscinet_v2/paper_fields/*.parquet",
             mapping={"paperid": "paper_id", "fieldid": "field_id"},
         ),
+        "paper_embeddings": TableSpec(
+            "sciscinet_v2/paper_embeddings/*.parquet",
+            mapping={"paperid": "paper_id"},
+        ),
     }
 ).filter(year(2000, 2020) & doc_type(["article", "review"]))
 
 # Complete Hit series (Radicchi 2008 c_f, Waltman-Schreiber 2013 fractional PP_top_p, Sinatra 2016)
-norm_lf = normalized_citations(ds.papers(), paper_fields=ds.paper_fields(), multi_field="mean")
+norm_lf = normalized_citations(ds.papers, paper_fields=ds.paper_fields, multi_field="mean")
 hits_lf = hit_papers(
-    ds.papers(),
-    paper_fields=ds.paper_fields(),
+    ds.papers,
+    paper_fields=ds.paper_fields,
     percentiles=(0.01, 0.05, 0.10),
     method="fractional",
     multi_field="mean",
 )
 author_mncs = group_impact_summary(
-    norm_lf.join(hits_lf, on="paper_id"),
-    ds.paper_authors(),
+    norm_lf.join(
+        hits_lf.select("paper_id", "hit_1pct", "hit_5pct", "hit_10pct"),
+        on="paper_id",
+    ),
+    ds.paper_authors,
     group_col="author_id",
     fractional_credit=True,
 ).collect(engine="streaming")
 
 # Career hit timing (N*/N, t*/T, top-2 spacing, burstiness), Team Career Age,
 # Reference Age Hotspots (Mukherjee 2017 + Price Index), and Gates 2019 Citation Reach
-timing_df = career_hit_timing(ds.paper_authors(), ds.papers()).collect(engine="streaming")
-team_age_df = team_career_age(ds.paper_authors(), ds.papers()).collect(engine="streaming")
-ref_age_df = reference_age_stats(ds.paper_refs(), ds.papers(), include_hotspot=True).collect(
+timing_df = career_hit_timing(ds.paper_authors, ds.papers).collect(engine="streaming")
+team_age_df = team_career_age(ds.paper_authors, ds.papers).collect(engine="streaming")
+ref_age_df = reference_age_stats(ds.paper_refs, ds.papers, include_hotspot=True).collect(
     engine="streaming"
 )
 reach_df = field_diversity(
-    ds.paper_refs(),
-    ds.paper_fields(),
+    ds.paper_refs,
+    ds.paper_fields,
     direction="citations",
-    papers=ds.papers(),
+    papers=ds.papers,
     cite_window=(0, 5),
 ).collect(engine="streaming")
 ```
 
-### 2. Zero-Copy Rust / Arrow Kernels on Polars `DataFrame`s
+### 2. Zero-Copy Rust / Arrow Kernels via `scisci.metrics` & `scisci.networks`
 
-All native graph and scientometric kernels exchange Arrow buffers directly with Polars (`pl.DataFrame` / `pl.Series`) via `scisci._core` with GIL release:
+All Rust-backed metrics and network algorithms accept both `pl.LazyFrame` (collecting only the projected columns via `engine="streaming"`) and `pl.DataFrame`, exchanging Arrow buffers zero-copy with GIL release:
 
 ```python
-import polars as pl
-from scisci import _core
-
-papers = ds.papers().select("paper_id", "year").collect(engine="streaming")
-refs = ds.paper_refs().select("citing_paper_id", "cited_paper_id").collect(engine="streaming")
-pa = ds.paper_authors().select("paper_id", "author_id").collect(engine="streaming")
+from scisci.metrics import disruption_index, embedding_novelty, team_freshness
+from scisci.networks import coauthorship_network, structural_holes
 
 # Park et al. (2023) CD_5 and Bornmann et al. (2020) DI_5 disruption + m-index
-cd5 = pl.DataFrame(
-    _core.disruption_index(
-        refs["citing_paper_id"],
-        refs["cited_paper_id"],
-        papers["paper_id"],
-        papers["year"],
-        cite_window=(0, 5),
-        threshold_l=1,
-    )
+cd5 = disruption_index(
+    ds.paper_refs,
+    ds.papers,
+    cite_window=(0, 5),
+    threshold_l=1,
 )
 
 # Zeng et al. (2021) O(|PAA|)-RAM Team Freshness
-freshness = pl.DataFrame(
-    _core.team_freshness(
-        pa["paper_id"],
-        pa["author_id"],
-        papers["paper_id"],
-        papers["year"],
-    )
-)
+freshness = team_freshness(ds.paper_authors, ds.papers)
 
 # Shibayama et al. (2021) Embedding Novelty on zero-copy pl.Array(pl.Float32, 128)
-emb_df = ds.paper_embeddings().collect(engine="streaming")
-emb_nov = pl.DataFrame(
-    _core.embedding_novelty(
-        refs["citing_paper_id"],
-        refs["cited_paper_id"],
-        emb_df["paper_id"],
-        emb_df["embedding"],
-    )
-)
+emb_nov = embedding_novelty(ds.paper_refs, ds.paper_embeddings)
 
 # Burt's Structural Holes on a co-authorship projection
-coauth = pl.DataFrame(_core.project_bipartite(pa["author_id"], pa["paper_id"]))
-holes = pl.DataFrame(
-    _core.structural_holes(coauth["source"], coauth["target"], coauth["weight"])
-)
+coauth = coauthorship_network(ds.paper_authors)
+holes = structural_holes(coauth)
 ```
 
 ---
@@ -233,7 +215,7 @@ holes = pl.DataFrame(
 | **Novelty & Diversity** | Stratified null-ensemble `novelty_conventionality`, `field_citation_{vectors,share,strength,distance}`, `rao_stirling_interdisciplinarity`, Simpson, Shannon, Gini | Uzzi et al. (2013 *Science*); Stirling (2007) | Rust `scisci-core` |
 | **Impact & Trajectories** | `h_index`, `g_index`, `c_index`, `p_index`, `q_factor`, `sleeping_beauty`, `longterm_impact` (WSB), `career_hotstreak` (exact DP), `yearly_productivity_trajectory`, `career_cociting_network_topics` | Hirsch (2005); Egghe (2006); Wang et al. (2013 *Science*); Ke et al. (2015 *PNAS*); Way et al. (2017 *PNAS*); Liu et al. (2018 *Nature*); Zeng et al. (2019 *Nat. Commun.*) | Rust `scisci-core` |
 | **Credit & Venues** | `credit_share` (static & temporal), `diffusion_of_scientific_credit` (factored 3-SpMV), `journal_impact_factor`, author/journal productivity & `author_top_field` | Radicchi et al. (2009 *Phys. Rev. E*); Shen & Barabási (2014 *PNAS*); Garfield (1972) | Rust + Polars |
-| **Networks & Sparse Graph Utils** | `citation_network`, `coauthorship_network`, `cocitation_network`, `cociting_network` (static & temporal), `extract_multiscale_backbone`, `schubert_glanzel_normalization`, `threshold_network`, `sparse_pagerank`, shifted `sparse_eigenvector_centrality`, `connected_components` / LCC, `louvain` | Serrano et al. (2009 *PNAS*); Schubert & Glänzel (2006); Blondel et al. (2008) | Rust `scisci-core` |
+| **Networks & Sparse Graph Utils** | `project_bipartite`, `citation_network`, `coauthorship_network`, `cocitation_network`, `cociting_network` (static & temporal), `trajectory_network`, `extract_multiscale_backbone`, `schubert_glanzel_normalization`, `threshold_network`, `sparse_pagerank`, shifted `sparse_eigenvector_centrality`, `connected_components`, `largest_connected_component`, `louvain_communities` | Serrano et al. (2009 *PNAS*); Schubert & Glänzel (2006); Blondel et al. (2008) | Rust + Polars |
 
 ---
 

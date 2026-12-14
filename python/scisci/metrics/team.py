@@ -1,10 +1,11 @@
-"""Team academic age diversity, institutional/international scope, and chaperone effect metrics.
+"""Team academic age diversity, freshness, geographic dispersion, and chaperone metrics.
 
-Pure-Polars streaming implementations covering:
+Combines pure-Polars streaming implementations (``team_career_age``,
+``collaboration_scope``, ``chaperone_status``) with zero-copy Rust-backed kernels:
 
-- Team academic age diversity (Zeng et al. 2021 *Nat. Hum. Behav.*; Wu et al. 2019 *Nature*)
-- Institutional & international collaboration scope (Lin, Frey & Wu 2023 *Nature*)
-- Chaperone effect author-venue status & team veteran indicators (Sekara et al. 2018 *PNAS*)
+- ``team_freshness`` (Zeng et al. 2021 *Nat. Hum. Behav.*)
+- ``geo_dispersion`` (Lin, Frey & Wu 2023 *Nature*)
+- ``chaperone_venue_index`` (Sekara et al. 2018 *PNAS*)
 """
 
 from __future__ import annotations
@@ -13,6 +14,14 @@ from typing import Literal
 
 import polars as pl
 
+from scisci._bridge import (
+    IdInput,
+    _collect_columns,
+    _extract_id_series,
+    _get_core,
+    _schema_of,
+    _to_df,
+)
 from scisci.metrics._polars import (
     Frame,
     _preserve_frame_type,
@@ -22,7 +31,9 @@ from scisci.metrics._polars import (
 from scisci.schema import Cols, SchemaValidationError
 
 SeniorPosition = Literal["last", "first", "corresponding"]
+SeniorRole = Literal["last", "first"]
 ChaperoneLevel = Literal["author_paper", "paper"]
+RemoteMode = Literal["max", "mean"]
 
 _VALID_SENIOR_POSITIONS: frozenset[str] = frozenset({"last", "first", "corresponding"})
 _VALID_CHAPERONE_LEVELS: frozenset[str] = frozenset({"author_paper", "paper"})
@@ -504,10 +515,227 @@ def chaperone_status(
     return _preserve_frame_type(out, paper_authors, papers, paper_sources)
 
 
+def team_freshness(
+    paper_authors: Frame,
+    papers: Frame,
+    *,
+    focus_paper_ids: IdInput | None = None,
+    strict_prior_year: bool = True,
+    max_team_size: int | None = None,
+    paper_col: str = Cols.PAPER_ID,
+    author_col: str = Cols.AUTHOR_ID,
+    year_col: str = Cols.YEAR,
+) -> pl.DataFrame:
+    """Compute Zeng et al. (2021) team freshness, prior familiarity, and newcomer share in Rust.
+
+    Returns columns ``[paper_id, freshness, prior_familiarity, repeat_pair_share,
+    newcomer_share, career_newcomer_fraction, repeat_pair_count, total_pairs, team_size]``.
+    """
+    core = _get_core()
+    p_df = _collect_columns(
+        papers,
+        [paper_col, year_col],
+        non_null=[paper_col],
+        table_name="papers",
+    )
+    pa_df = _collect_columns(
+        paper_authors,
+        [paper_col, author_col],
+        non_null=[paper_col, author_col],
+        table_name="paper_authors",
+    )
+    focus_series = (
+        _extract_id_series(
+            focus_paper_ids,
+            id_dtype=p_df[paper_col].dtype,
+            col_name=paper_col,
+            param_name="focus_paper_ids",
+        )
+        if focus_paper_ids is not None
+        else None
+    )
+    tbl = core.team_freshness(
+        p_df[paper_col],
+        p_df[year_col],
+        pa_df[paper_col],
+        pa_df[author_col],
+        focus_paper_ids=focus_series,
+        strict_prior_year=strict_prior_year,
+        max_team_size=max_team_size,
+    )
+    return _to_df(tbl, {"paper_id": paper_col})
+
+
+def geo_dispersion(
+    paper_locations: Frame,
+    affiliations: Frame | None = None,
+    *,
+    remote_threshold_km: float = 10.0,
+    remote_mode: RemoteMode = "max",
+    earth_radius_km: float = 6371.0088,
+    paper_col: str = Cols.PAPER_ID,
+    affiliation_col: str = Cols.AFFILIATION_ID,
+    latitude_col: str = Cols.LATITUDE,
+    longitude_col: str = Cols.LONGITUDE,
+) -> pl.DataFrame:
+    """Compute Lin, Frey & Wu (2023) geographic team dispersion and remote indicators in Rust.
+
+    Accepts either:
+
+    - ``(paper_authors, affiliations)`` — joins ``latitude`` and ``longitude`` lazily via
+      ``affiliation_id`` before streaming collection; or
+    - a single ``paper_locations`` table already containing ``(paper_id, latitude, longitude)``
+      with ``affiliations=None``.
+
+    Returns columns ``[paper_id, mean_distance_km, max_distance_km, min_distance_km,
+    median_distance_km, is_remote, unique_locations, valid_points]``.
+    """
+    core = _get_core()
+    if affiliations is not None:
+        loc_lf = _to_lazy(paper_locations)
+        aff_lf = _to_lazy(affiliations)
+        _require_columns(loc_lf, [paper_col, affiliation_col], table_name="paper_locations")
+        _require_columns(
+            aff_lf,
+            [affiliation_col, latitude_col, longitude_col],
+            table_name="affiliations",
+        )
+        aff_clean = (
+            aff_lf.select(
+                pl.col(affiliation_col),
+                pl.col(latitude_col),
+                pl.col(longitude_col),
+            )
+            .filter(pl.col(affiliation_col).is_not_null())
+            .unique(subset=[affiliation_col], keep="first")
+        )
+        df = (
+            loc_lf.select(pl.col(paper_col), pl.col(affiliation_col))
+            .filter(pl.col(paper_col).is_not_null())
+            .join(aff_clean, on=affiliation_col, how="left", maintain_order="left")
+            .select(pl.col(paper_col), pl.col(latitude_col), pl.col(longitude_col))
+            .collect(engine="streaming")
+        )
+    else:
+        df = _collect_columns(
+            paper_locations,
+            [paper_col, latitude_col, longitude_col],
+            non_null=[paper_col],
+            table_name="paper_locations",
+        )
+
+    tbl = core.geo_dispersion(
+        df[paper_col],
+        df[latitude_col],
+        df[longitude_col],
+        remote_threshold_km=remote_threshold_km,
+        remote_mode=remote_mode,
+        earth_radius_km=earth_radius_km,
+    )
+    return _to_df(tbl, {"paper_id": paper_col})
+
+
+def chaperone_venue_index(
+    paper_authors: Frame,
+    papers: Frame,
+    *,
+    paper_sources: Frame | None = None,
+    n_shuffles: int = 100,
+    seed: int = 42,
+    senior_role: SeniorRole = "last",
+    include_solo: bool = True,
+    strict_prior_year: bool = True,
+    eval_start_year: int | None = None,
+    paper_col: str = Cols.PAPER_ID,
+    author_col: str = Cols.AUTHOR_ID,
+    year_col: str = Cols.YEAR,
+    source_col: str = Cols.SOURCE_ID,
+    position_col: str | None = Cols.AUTHOR_POSITION,
+) -> pl.DataFrame:
+    """Compute Sekara et al. (2018) venue-level chaperone effect index $C(v)$ in Rust.
+
+    Returns columns ``[source_id, n_new, n_chaperoned, n_established, observed_ratio,
+    null_mean_ratio, null_std_ratio, chaperone_index, chaperoned_share, valid_shuffles]``.
+    """
+    core = _get_core()
+    p_lf = _to_lazy(papers)
+    if paper_sources is not None:
+        ps_lf = _to_lazy(paper_sources)
+        _require_columns(p_lf, [paper_col, year_col], table_name="papers")
+        _require_columns(ps_lf, [paper_col, source_col], table_name="paper_sources")
+        p_clean = (
+            p_lf.select(pl.col(paper_col), pl.col(year_col))
+            .filter(pl.col(paper_col).is_not_null())
+            .unique(subset=[paper_col], keep="last")
+        )
+        ps_clean = (
+            ps_lf.select(pl.col(paper_col), pl.col(source_col))
+            .filter(pl.col(paper_col).is_not_null() & pl.col(source_col).is_not_null())
+            .unique(subset=[paper_col, source_col])
+        )
+        pv_df = (
+            ps_clean.join(p_clean, on=paper_col, how="inner")
+            .select(pl.col(paper_col), pl.col(source_col), pl.col(year_col))
+            .collect(engine="streaming")
+        )
+    else:
+        pv_df = _collect_columns(
+            papers,
+            [paper_col, source_col, year_col],
+            non_null=[paper_col, source_col],
+            table_name="papers",
+        )
+
+    pa_schema = _schema_of(paper_authors)
+    use_pos = position_col is not None and position_col in pa_schema
+    if use_pos:
+        assert position_col is not None
+        pa_df = _collect_columns(
+            paper_authors,
+            [paper_col, author_col, position_col],
+            non_null=[paper_col, author_col],
+            table_name="paper_authors",
+        )
+        pos_series: pl.Series | None = (
+            None
+            if pa_df.height > 0 and pa_df[position_col].null_count() == pa_df.height
+            else pa_df[position_col]
+        )
+    else:
+        pa_df = _collect_columns(
+            paper_authors,
+            [paper_col, author_col],
+            non_null=[paper_col, author_col],
+            table_name="paper_authors",
+        )
+        pos_series = None
+
+    tbl = core.chaperone_venue_index(
+        pv_df[paper_col],
+        pv_df[source_col],
+        pv_df[year_col],
+        pa_df[paper_col],
+        pa_df[author_col],
+        pa_author_positions=pos_series,
+        n_shuffles=n_shuffles,
+        seed=seed,
+        senior_role=senior_role,
+        include_solo=include_solo,
+        strict_prior_year=strict_prior_year,
+        eval_start_year=eval_start_year,
+    )
+    return _to_df(tbl, {"venue_id": source_col})
+
+
 __all__ = [
     "ChaperoneLevel",
+    "RemoteMode",
     "SeniorPosition",
+    "SeniorRole",
     "chaperone_status",
+    "chaperone_venue_index",
     "collaboration_scope",
+    "geo_dispersion",
     "team_career_age",
+    "team_freshness",
 ]
