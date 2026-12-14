@@ -31,6 +31,9 @@ wheels/
 venv/
 env/
 
+# Temporary git worktrees
+.worktrees/
+
 # IDE / OS noise
 .DS_Store
 .idea/
