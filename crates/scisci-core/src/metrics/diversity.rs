@@ -1310,7 +1310,21 @@ pub fn rao_stirling_interdisciplinarity_temporal(
 // 3. Pivot Score (Hill, Yin, Stein, Wang, Wang & Jones 2022/2025 Nature)
 // ============================================================================
 
-/// Configuration for [`pivot_score`] and [`pivot_score_single`].
+/// Distance / similarity metric for [`pivot_score`] and [`pivot_score_weighted`]
+/// (Hill, Yin, Stein, Wang, Wang & Jones 2025 *Nature*, "The pivot penalty in research").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PivotMetric {
+    /// Cosine pivot size $1 - \frac{\mathbf{v}_{p_i} \cdot \mathbf{R}_i}{\|\mathbf{v}_{p_i}\|_2 \|\mathbf{R}_i\|_2} \in [0, 1]$
+    /// (Hill et al. 2025 primary measure; supports optional TF-IDF item weights).
+    #[default]
+    Cosine,
+    /// Jaccard set pivot size $1 - \frac{|S(p_i) \cap S(H_i)|}{|S(p_i) \cup S(H_i)|} \in [0, 1]$
+    /// (weighted set Jaccard when optional item weights are supplied).
+    Jaccard,
+}
+
+/// Configuration for [`pivot_score`], [`pivot_score_single`], [`pivot_score_weighted`], and
+/// [`pivot_score_single_weighted`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PivotConfig {
     /// Optional cap on the number of most recent prior papers included in history $H_i$.
@@ -1322,9 +1336,25 @@ pub struct PivotConfig {
     /// When `false` (default), earlier same-year papers in `(year, paper_id)` order are included
     /// in $H_i$. When `true`, only strictly earlier years (`year < y_i`) are included.
     pub strict_prior_year: bool,
+    /// Distance metric comparing focal paper items against prior history $H_i$
+    /// (default: [`PivotMetric::Cosine`]).
+    pub metric: PivotMetric,
 }
 
 impl PivotConfig {
+    /// Default configuration matching Hill, Yin, Stein, Wang, Wang & Jones (2025 *Nature*):
+    /// 3-year strictly prior window (`year_window = Some(3)`, `strict_prior_year = true`) and
+    /// [`PivotMetric::Cosine`].
+    #[must_use]
+    pub const fn hill_2025() -> Self {
+        Self {
+            previous_k: None,
+            year_window: Some(3),
+            strict_prior_year: true,
+            metric: PivotMetric::Cosine,
+        }
+    }
+
     fn validate(&self) -> Result<()> {
         if let Some(w) = self.year_window {
             if w < 0 {
@@ -1344,11 +1374,70 @@ pub struct PivotScoreEntry {
     pub paper_id: u32,
     /// Publication year of this paper.
     pub year: i16,
-    /// Pivot distance $1 - \cos(\mathbf{v}_{p_i}, \mathbf{R}_i) \in [0, 1]$ (`None` if $H_i$ is
-    /// empty or either vector has zero norm).
+    /// Pivot distance $1 - \text{similarity} \in [0, 1]$ under [`PivotConfig::metric`]
+    /// (`None` if $H_i$ is empty or either vector/set has zero weight).
     pub pivot_score: Option<f64>,
-    /// Cosine similarity $\cos(\mathbf{v}_{p_i}, \mathbf{R}_i) \in [0, 1]$.
+    /// Similarity score in `[0, 1]` under the configured [`PivotMetric`] (`Cosine` or `Jaccard`).
+    pub similarity: Option<f64>,
+    /// Cosine similarity $\cos(\mathbf{v}_{p_i}, \mathbf{R}_i) \in [0, 1]$ when
+    /// `config.metric == PivotMetric::Cosine`, or `None` when `config.metric == PivotMetric::Jaccard`.
     pub cosine_similarity: Option<f64>,
+}
+
+/// Number of weighted sliding-window removals before re-summing cached history norms/weights to
+/// prevent floating-point cancellation drift.
+const WEIGHTED_PIVOT_RESUM_INTERVAL: usize = 64;
+
+/// Compute per-item inverse document frequency (IDF) weights from CSR-grouped paper items
+/// (references, cited journals, or fields) for use with [`pivot_score_weighted`].
+///
+/// Duplicate items within a paper are automatically deduplicated when computing document
+/// frequencies $\text{df}_j = |\{p : j \in S(p)\}|$ across $N$ papers:
+/// - `smooth = true`: $\text{idf}(j) = \ln\!\left(\frac{1 + N}{1 + \text{df}_j}\right) + 1.0 \ge 1.0$.
+/// - `smooth = false`: $\text{idf}(j) = \ln(N / \text{df}_j)$ when $\text{df}_j > 0$, else `0.0`.
+pub fn compute_item_idf_weights(
+    paper_item_offsets: &[u64],
+    paper_items: &[u32],
+    num_items: usize,
+    smooth: bool,
+) -> Result<Vec<f64>> {
+    let n_papers = validate_offsets(paper_item_offsets, paper_items.len())?;
+    let mut df = vec![0_u64; num_items];
+    let mut scratch: Vec<u32> = Vec::new();
+
+    for p in 0..n_papers {
+        let s = paper_item_offsets[p] as usize;
+        let e = paper_item_offsets[p + 1] as usize;
+        scratch.clear();
+        for &item in &paper_items[s..e] {
+            if (item as usize) >= num_items {
+                return Err(ScisciError::InvalidInput(format!(
+                    "item ID {item} out of range for num_items={num_items}"
+                )));
+            }
+            scratch.push(item);
+        }
+        scratch.sort_unstable();
+        scratch.dedup();
+        for &item in &scratch {
+            df[item as usize] += 1;
+        }
+    }
+
+    let n_f = n_papers as f64;
+    let weights = df
+        .into_iter()
+        .map(|d| {
+            if smooth {
+                ((1.0 + n_f) / (1.0 + (d as f64))).ln() + 1.0
+            } else if d > 0 && n_papers > 0 {
+                (n_f / (d as f64)).ln().max(0.0)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    Ok(weights)
 }
 
 #[derive(Default)]
@@ -1383,11 +1472,85 @@ fn hist_remove_items(hist: &mut FxHashMap<u32, u32>, norm_sq: &mut u128, items: 
     }
 }
 
+#[inline]
+fn hist_add_items_weighted(
+    hist: &mut FxHashMap<u32, u32>,
+    norm_sq: &mut f64,
+    weight_sum: &mut f64,
+    items: &[u32],
+    weights: &[f64],
+) {
+    for &item in items {
+        let w = weights[item as usize];
+        if w <= 0.0 {
+            continue;
+        }
+        let entry = hist.entry(item).or_insert(0);
+        let old = f64::from(*entry);
+        if *entry == 0 {
+            *weight_sum += w;
+        }
+        *norm_sq += (w * w) * (2.0 * old + 1.0);
+        *entry += 1;
+    }
+}
+
+#[inline]
+fn hist_remove_items_weighted(
+    hist: &mut FxHashMap<u32, u32>,
+    norm_sq: &mut f64,
+    weight_sum: &mut f64,
+    pops_since_resum: &mut usize,
+    items: &[u32],
+    weights: &[f64],
+) {
+    for &item in items {
+        let w = weights[item as usize];
+        if w <= 0.0 {
+            continue;
+        }
+        if let Some(entry) = hist.get_mut(&item) {
+            let old = f64::from(*entry);
+            *norm_sq -= (w * w) * (2.0 * old - 1.0);
+            if *entry <= 1 {
+                hist.remove(&item);
+                *weight_sum -= w;
+            } else {
+                *entry -= 1;
+            }
+            *pops_since_resum += 1;
+        }
+    }
+}
+
+fn validate_item_weights(paper_items: &[u32], item_weights: Option<&[f64]>) -> Result<()> {
+    let Some(weights) = item_weights else {
+        return Ok(());
+    };
+    for (idx, &w) in weights.iter().enumerate() {
+        if !w.is_finite() || w < 0.0 {
+            return Err(ScisciError::InvalidInput(format!(
+                "item_weights[{idx}] must be finite and >= 0, got {w}"
+            )));
+        }
+    }
+    let max_len = weights.len();
+    for &item in paper_items {
+        if (item as usize) >= max_len {
+            return Err(ScisciError::InvalidInput(format!(
+                "paper item ID {item} out of range for item_weights length {max_len}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn compute_author_pivot_with_scratch(
     author_papers: &[u32],
     paper_years: &[i16],
     paper_item_offsets: &[u64],
     paper_items: &[u32],
+    item_weights: Option<&[f64]>,
     config: &PivotConfig,
     scratch: &mut PivotScratch,
 ) -> Vec<PivotScoreEntry> {
@@ -1408,7 +1571,10 @@ fn compute_author_pivot_with_scratch(
     }
 
     scratch.hist_counts.clear();
-    let mut r_norm_sq: u128 = 0;
+    let mut r_norm_sq_u128: u128 = 0;
+    let mut r_norm_sq_f64: f64 = 0.0;
+    let mut r_weight_sum: f64 = 0.0;
+    let mut pops_since_resum: usize = 0;
     let mut left: usize = 0;
     let mut right: usize = 0;
     let mut out = Vec::with_capacity(n_author_papers);
@@ -1432,7 +1598,21 @@ fn compute_author_pivot_with_scratch(
             let p_enter = scratch.sorted_papers[right].1 as usize;
             let s = paper_item_offsets[p_enter] as usize;
             let e = paper_item_offsets[p_enter + 1] as usize;
-            hist_add_items(&mut scratch.hist_counts, &mut r_norm_sq, &paper_items[s..e]);
+            if let Some(weights) = item_weights {
+                hist_add_items_weighted(
+                    &mut scratch.hist_counts,
+                    &mut r_norm_sq_f64,
+                    &mut r_weight_sum,
+                    &paper_items[s..e],
+                    weights,
+                );
+            } else {
+                hist_add_items(
+                    &mut scratch.hist_counts,
+                    &mut r_norm_sq_u128,
+                    &paper_items[s..e],
+                );
+            }
             right += 1;
         }
 
@@ -1446,67 +1626,212 @@ fn compute_author_pivot_with_scratch(
                 let p_exit = scratch.sorted_papers[left].1 as usize;
                 let s = paper_item_offsets[p_exit] as usize;
                 let e = paper_item_offsets[p_exit + 1] as usize;
-                hist_remove_items(&mut scratch.hist_counts, &mut r_norm_sq, &paper_items[s..e]);
+                if let Some(weights) = item_weights {
+                    hist_remove_items_weighted(
+                        &mut scratch.hist_counts,
+                        &mut r_norm_sq_f64,
+                        &mut r_weight_sum,
+                        &mut pops_since_resum,
+                        &paper_items[s..e],
+                        weights,
+                    );
+                } else {
+                    hist_remove_items(
+                        &mut scratch.hist_counts,
+                        &mut r_norm_sq_u128,
+                        &paper_items[s..e],
+                    );
+                }
                 left += 1;
             } else {
                 break;
             }
         }
 
+        // Periodic exact re-summation for weighted mode to prevent FP cancellation drift.
+        if let Some(weights) = item_weights {
+            if scratch.hist_counts.is_empty() {
+                r_norm_sq_f64 = 0.0;
+                r_weight_sum = 0.0;
+                pops_since_resum = 0;
+            } else if pops_since_resum >= WEIGHTED_PIVOT_RESUM_INTERVAL {
+                let mut exact_norm_sq = 0.0_f64;
+                let mut exact_w_sum = 0.0_f64;
+                for (&it, &cnt) in &scratch.hist_counts {
+                    let w = weights[it as usize];
+                    let wc = w * f64::from(cnt);
+                    exact_norm_sq += wc * wc;
+                    exact_w_sum += w;
+                }
+                r_norm_sq_f64 = exact_norm_sq;
+                r_weight_sum = exact_w_sum;
+                pops_since_resum = 0;
+            }
+        }
+
         let p_cur = pid_i as usize;
         let s = paper_item_offsets[p_cur] as usize;
         let e = paper_item_offsets[p_cur + 1] as usize;
-        if s == e || r_norm_sq == 0 {
+        if s == e || scratch.hist_counts.is_empty() {
             out.push(PivotScoreEntry {
                 paper_id: pid_i,
                 year: y_i,
                 pivot_score: None,
+                similarity: None,
                 cosine_similarity: None,
             });
             continue;
         }
 
-        // Sort current paper's items to get exact RLE counts v_{p, j}, ||v_p||_2^2, and dot(v_p, R).
+        // Sort current paper's items to get exact RLE counts and set membership.
         scratch.paper_items_buf.clear();
         scratch
             .paper_items_buf
             .extend_from_slice(&paper_items[s..e]);
         scratch.paper_items_buf.sort_unstable();
 
-        let mut v_norm_sq: u128 = 0;
-        let mut dot: u128 = 0;
-        let mut idx = 0;
-        let m = scratch.paper_items_buf.len();
-        while idx < m {
-            let item = scratch.paper_items_buf[idx];
-            let mut end_run = idx + 1;
-            while end_run < m && scratch.paper_items_buf[end_run] == item {
-                end_run += 1;
+        let sim_opt = match (config.metric, item_weights) {
+            (PivotMetric::Cosine, None) => {
+                if r_norm_sq_u128 == 0 {
+                    None
+                } else {
+                    let mut v_norm_sq: u128 = 0;
+                    let mut dot: u128 = 0;
+                    let mut idx = 0;
+                    let m = scratch.paper_items_buf.len();
+                    while idx < m {
+                        let item = scratch.paper_items_buf[idx];
+                        let mut end_run = idx + 1;
+                        while end_run < m && scratch.paper_items_buf[end_run] == item {
+                            end_run += 1;
+                        }
+                        let cnt = (end_run - idx) as u128;
+                        v_norm_sq += cnt * cnt;
+                        if let Some(&r_cnt) = scratch.hist_counts.get(&item) {
+                            dot += cnt * u128::from(r_cnt);
+                        }
+                        idx = end_run;
+                    }
+                    if v_norm_sq == 0 {
+                        None
+                    } else {
+                        Some(
+                            ((dot as f64)
+                                / ((v_norm_sq as f64).sqrt() * (r_norm_sq_u128 as f64).sqrt()))
+                            .clamp(0.0, 1.0),
+                        )
+                    }
+                }
             }
-            let cnt = (end_run - idx) as u128;
-            v_norm_sq += cnt * cnt;
-            if let Some(&r_cnt) = scratch.hist_counts.get(&item) {
-                dot += cnt * u128::from(r_cnt);
+            (PivotMetric::Cosine, Some(weights)) => {
+                if r_norm_sq_f64 <= 0.0 {
+                    None
+                } else {
+                    let mut v_norm_sq = 0.0_f64;
+                    let mut dot = 0.0_f64;
+                    let mut idx = 0;
+                    let m = scratch.paper_items_buf.len();
+                    while idx < m {
+                        let item = scratch.paper_items_buf[idx];
+                        let mut end_run = idx + 1;
+                        while end_run < m && scratch.paper_items_buf[end_run] == item {
+                            end_run += 1;
+                        }
+                        let w = weights[item as usize];
+                        if w > 0.0 {
+                            let cnt = (end_run - idx) as f64;
+                            let wc = w * cnt;
+                            v_norm_sq += wc * wc;
+                            if let Some(&r_cnt) = scratch.hist_counts.get(&item) {
+                                dot += (w * w) * cnt * f64::from(r_cnt);
+                            }
+                        }
+                        idx = end_run;
+                    }
+                    if v_norm_sq <= 0.0 {
+                        None
+                    } else {
+                        Some((dot / (v_norm_sq.sqrt() * r_norm_sq_f64.sqrt())).clamp(0.0, 1.0))
+                    }
+                }
             }
-            idx = end_run;
-        }
+            (PivotMetric::Jaccard, None) => {
+                let mut v_distinct: usize = 0;
+                let mut inter: usize = 0;
+                let mut idx = 0;
+                let m = scratch.paper_items_buf.len();
+                while idx < m {
+                    let item = scratch.paper_items_buf[idx];
+                    let mut end_run = idx + 1;
+                    while end_run < m && scratch.paper_items_buf[end_run] == item {
+                        end_run += 1;
+                    }
+                    v_distinct += 1;
+                    if scratch.hist_counts.contains_key(&item) {
+                        inter += 1;
+                    }
+                    idx = end_run;
+                }
+                let union = v_distinct + scratch.hist_counts.len() - inter;
+                if union == 0 {
+                    None
+                } else {
+                    Some(((inter as f64) / (union as f64)).clamp(0.0, 1.0))
+                }
+            }
+            (PivotMetric::Jaccard, Some(weights)) => {
+                if r_weight_sum <= 0.0 {
+                    None
+                } else {
+                    let mut v_w_sum = 0.0_f64;
+                    let mut inter_w = 0.0_f64;
+                    let mut idx = 0;
+                    let m = scratch.paper_items_buf.len();
+                    while idx < m {
+                        let item = scratch.paper_items_buf[idx];
+                        let mut end_run = idx + 1;
+                        while end_run < m && scratch.paper_items_buf[end_run] == item {
+                            end_run += 1;
+                        }
+                        let w = weights[item as usize];
+                        if w > 0.0 {
+                            v_w_sum += w;
+                            if scratch.hist_counts.contains_key(&item) {
+                                inter_w += w;
+                            }
+                        }
+                        idx = end_run;
+                    }
+                    if v_w_sum <= 0.0 {
+                        None
+                    } else {
+                        let union_w = (v_w_sum + r_weight_sum - inter_w).max(inter_w);
+                        Some((inter_w / union_w).clamp(0.0, 1.0))
+                    }
+                }
+            }
+        };
 
-        if v_norm_sq == 0 {
-            out.push(PivotScoreEntry {
-                paper_id: pid_i,
-                year: y_i,
-                pivot_score: None,
-                cosine_similarity: None,
-            });
-        } else {
-            let sim = ((dot as f64) / ((v_norm_sq as f64).sqrt() * (r_norm_sq as f64).sqrt()))
-                .clamp(0.0, 1.0);
+        if let Some(sim) = sim_opt {
             let pivot = (1.0 - sim).clamp(0.0, 1.0);
+            let cos_sim = match config.metric {
+                PivotMetric::Cosine => Some(sim),
+                PivotMetric::Jaccard => None,
+            };
             out.push(PivotScoreEntry {
                 paper_id: pid_i,
                 year: y_i,
                 pivot_score: Some(pivot),
-                cosine_similarity: Some(sim),
+                similarity: Some(sim),
+                cosine_similarity: cos_sim,
+            });
+        } else {
+            out.push(PivotScoreEntry {
+                paper_id: pid_i,
+                year: y_i,
+                pivot_score: None,
+                similarity: None,
+                cosine_similarity: None,
             });
         }
     }
@@ -1514,17 +1839,16 @@ fn compute_author_pivot_with_scratch(
     out
 }
 
-/// Compute research pivot scores for a single author.
+/// Compute research pivot scores for a single author with optional per-item (e.g. IDF) weights.
 ///
-/// - `author_papers`: paper IDs authored by this researcher (deduplicated & sorted by `(year, paper_id)`).
-/// - `paper_years`: publication year indexed by dense `paper_id`.
-/// - `paper_item_offsets` / `paper_items`: CSR list of cited journal/field IDs per paper
-///   (repeated entries represent multiple references to the same journal/field).
-pub fn pivot_score_single(
+/// Supports reference-set, cited-journal-set, or field-set career profiles via `paper_items` and
+/// both [`PivotMetric::Cosine`] and [`PivotMetric::Jaccard`] via `config.metric`.
+pub fn pivot_score_single_weighted(
     author_papers: &[u32],
     paper_years: &[i16],
     paper_item_offsets: &[u64],
     paper_items: &[u32],
+    item_weights: Option<&[f64]>,
     config: &PivotConfig,
 ) -> Result<Vec<PivotScoreEntry>> {
     config.validate()?;
@@ -1536,30 +1860,53 @@ pub fn pivot_score_single(
             n_papers
         )));
     }
+    validate_item_weights(paper_items, item_weights)?;
     let mut scratch = PivotScratch::default();
     Ok(compute_author_pivot_with_scratch(
         author_papers,
         paper_years,
         paper_item_offsets,
         paper_items,
+        item_weights,
         config,
         &mut scratch,
     ))
 }
 
-/// Batch compute research pivot scores across CSR-grouped authors in parallel via Rayon.
+/// Compute research pivot scores for a single author (unweighted convenience wrapper).
 ///
-/// - `author_paper_offsets` / `author_papers`: CSR list of dense `paper_id`s per author.
+/// - `author_papers`: paper IDs authored by this researcher (deduplicated & sorted by `(year, paper_id)`).
 /// - `paper_years`: publication year indexed by dense `paper_id`.
-/// - `paper_item_offsets` / `paper_items`: CSR list of cited journal/field IDs per paper.
+/// - `paper_item_offsets` / `paper_items`: CSR list of cited journal/reference/field IDs per paper
+///   (repeated entries represent multiple occurrences of the same item).
+pub fn pivot_score_single(
+    author_papers: &[u32],
+    paper_years: &[i16],
+    paper_item_offsets: &[u64],
+    paper_items: &[u32],
+    config: &PivotConfig,
+) -> Result<Vec<PivotScoreEntry>> {
+    pivot_score_single_weighted(
+        author_papers,
+        paper_years,
+        paper_item_offsets,
+        paper_items,
+        None,
+        config,
+    )
+}
+
+/// Batch compute research pivot scores across CSR-grouped authors in parallel via Rayon with
+/// optional per-item (e.g. IDF / TF-IDF) weights.
 ///
 /// Returns one `Vec<PivotScoreEntry>` per author in chronological `(year, paper_id)` order.
-pub fn pivot_score(
+pub fn pivot_score_weighted(
     author_paper_offsets: &[u64],
     author_papers: &[u32],
     paper_years: &[i16],
     paper_item_offsets: &[u64],
     paper_items: &[u32],
+    item_weights: Option<&[f64]>,
     config: &PivotConfig,
 ) -> Result<Vec<Vec<PivotScoreEntry>>> {
     config.validate()?;
@@ -1572,6 +1919,7 @@ pub fn pivot_score(
             n_papers
         )));
     }
+    validate_item_weights(paper_items, item_weights)?;
     if n_authors == 0 {
         return Ok(Vec::new());
     }
@@ -1586,12 +1934,40 @@ pub fn pivot_score(
                 paper_years,
                 paper_item_offsets,
                 paper_items,
+                item_weights,
                 config,
                 scratch,
             )
         })
         .collect();
     Ok(results)
+}
+
+/// Batch compute research pivot scores across CSR-grouped authors in parallel via Rayon
+/// (unweighted convenience wrapper).
+///
+/// - `author_paper_offsets` / `author_papers`: CSR list of dense `paper_id`s per author.
+/// - `paper_years`: publication year indexed by dense `paper_id`.
+/// - `paper_item_offsets` / `paper_items`: CSR list of cited journal/reference/field IDs per paper.
+///
+/// Returns one `Vec<PivotScoreEntry>` per author in chronological `(year, paper_id)` order.
+pub fn pivot_score(
+    author_paper_offsets: &[u64],
+    author_papers: &[u32],
+    paper_years: &[i16],
+    paper_item_offsets: &[u64],
+    paper_items: &[u32],
+    config: &PivotConfig,
+) -> Result<Vec<Vec<PivotScoreEntry>>> {
+    pivot_score_weighted(
+        author_paper_offsets,
+        author_papers,
+        paper_years,
+        paper_item_offsets,
+        paper_items,
+        None,
+        config,
+    )
 }
 
 #[cfg(test)]
@@ -1828,6 +2204,7 @@ mod tests {
             previous_k: Some(1),
             year_window: Some(3),
             strict_prior_year: false,
+            metric: PivotMetric::Cosine,
         };
         let res_win = pivot_score_single(
             &author_papers,
@@ -1900,26 +2277,31 @@ mod tests {
                 previous_k: None,
                 year_window: None,
                 strict_prior_year: false,
+                metric: PivotMetric::Cosine,
             },
             PivotConfig {
                 previous_k: Some(3),
                 year_window: None,
                 strict_prior_year: false,
+                metric: PivotMetric::Cosine,
             },
             PivotConfig {
                 previous_k: Some(4),
                 year_window: Some(3),
                 strict_prior_year: false,
+                metric: PivotMetric::Cosine,
             },
             PivotConfig {
                 previous_k: Some(4),
                 year_window: Some(3),
                 strict_prior_year: true,
+                metric: PivotMetric::Cosine,
             },
             PivotConfig {
                 previous_k: Some(0),
                 year_window: None,
                 strict_prior_year: false,
+                metric: PivotMetric::Cosine,
             },
         ];
 
@@ -2081,5 +2463,264 @@ mod tests {
         .unwrap();
         assert!(approx_eq(rs_temp[0].unwrap(), 0.25, 1e-12)); // 0.5 * 0.5 * 1.0
         assert_eq!(rs_temp[1], None);
+    }
+
+    #[test]
+    fn test_pivot_hill_2025_jaccard_and_tfidf_weights_parity() {
+        // 1. Exact analytical Jaccard and TF-IDF Cosine checks:
+        // p0 (2018): items [0, 0, 1] -> S(p0) = {0, 1}, counts = {0: 2, 1: 1}
+        // p1 (2020): items [1, 2, 2] -> S(p1) = {1, 2}, counts = {1: 1, 2: 2}
+        // p2 (2024): items [0, 1]    -> lag from p1 is 4 > 3 (Hill 2025 3-year window -> empty!)
+        let paper_years = [2018_i16, 2020, 2024];
+        let item_offsets = [0_u64, 3, 6, 8];
+        let items = [0_u32, 0, 1, 1, 2, 2, 0, 1];
+        let author_papers = [0_u32, 1, 2];
+
+        // Hill 2025 default (Cosine, year_window=3, strict_prior_year=true):
+        let cfg_hill = PivotConfig::hill_2025();
+        let res_hill = pivot_score_single(
+            &author_papers,
+            &paper_years,
+            &item_offsets,
+            &items,
+            &cfg_hill,
+        )
+        .unwrap();
+        // p1 vs p0: dot = 1*1 = 1, ||v||=sqrt(5), ||R||=sqrt(5) -> cos = 1/5 = 0.2, pivot = 0.8
+        assert!(approx_eq(res_hill[1].similarity.unwrap(), 0.2, 1e-12));
+        assert!(approx_eq(
+            res_hill[1].cosine_similarity.unwrap(),
+            0.2,
+            1e-12
+        ));
+        assert!(approx_eq(res_hill[1].pivot_score.unwrap(), 0.8, 1e-12));
+        // p2 is 4 years after p1 (> 3) -> None
+        assert_eq!(res_hill[2].pivot_score, None);
+
+        // Jaccard unweighted:
+        // p1 vs p0: S(p1)={1,2}, S(p0)={0,1} -> |inter|=1, |union|=3 -> sim=1/3, pivot=2/3
+        let cfg_jacc = PivotConfig {
+            metric: PivotMetric::Jaccard,
+            ..PivotConfig::hill_2025()
+        };
+        let res_jacc = pivot_score_single(
+            &author_papers,
+            &paper_years,
+            &item_offsets,
+            &items,
+            &cfg_jacc,
+        )
+        .unwrap();
+        assert!(approx_eq(res_jacc[1].similarity.unwrap(), 1.0 / 3.0, 1e-12));
+        assert!(approx_eq(
+            res_jacc[1].pivot_score.unwrap(),
+            2.0 / 3.0,
+            1e-12
+        ));
+        assert_eq!(res_jacc[1].cosine_similarity, None);
+
+        // IDF weights (smooth=true): N=3, df=[2, 3, 1]
+        // w_0 = ln(4/3)+1, w_1 = ln(4/4)+1 = 1.0, w_2 = ln(4/2)+1 = ln(2)+1
+        let idf = compute_item_idf_weights(&item_offsets, &items, 3, true).unwrap();
+        assert!(approx_eq(idf[0], (4.0_f64 / 3.0).ln() + 1.0, 1e-12));
+        assert!(approx_eq(idf[1], 1.0, 1e-12));
+        assert!(approx_eq(idf[2], 2.0_f64.ln() + 1.0, 1e-12));
+
+        // TF-IDF weighted Cosine on p1 vs p0 with custom weights [2.0, 1.0, 3.0]:
+        // weighted R = [2*2, 1*1, 0] = [4, 1, 0] -> ||R|| = sqrt(17)
+        // weighted v = [0, 1*1, 3*2] = [0, 1, 6] -> ||v|| = sqrt(37)
+        // dot = 1 -> cos = 1 / sqrt(17 * 37)
+        let custom_w = [2.0, 1.0, 3.0];
+        let res_wcos = pivot_score_single_weighted(
+            &author_papers,
+            &paper_years,
+            &item_offsets,
+            &items,
+            Some(&custom_w),
+            &cfg_hill,
+        )
+        .unwrap();
+        let exp_wcos = 1.0 / (17.0_f64 * 37.0).sqrt();
+        assert!(approx_eq(res_wcos[1].similarity.unwrap(), exp_wcos, 1e-12));
+        assert!(approx_eq(
+            res_wcos[1].pivot_score.unwrap(),
+            1.0 - exp_wcos,
+            1e-12
+        ));
+
+        // Weighted Jaccard on p1 vs p0 with weights [2.0, 1.0, 3.0]:
+        // inter = {1} -> 1.0; union = {0, 1, 2} -> 2.0 + 1.0 + 3.0 = 6.0 -> sim = 1/6, pivot = 5/6
+        let res_wjacc = pivot_score_single_weighted(
+            &author_papers,
+            &paper_years,
+            &item_offsets,
+            &items,
+            Some(&custom_w),
+            &cfg_jacc,
+        )
+        .unwrap();
+        assert!(approx_eq(
+            res_wjacc[1].similarity.unwrap(),
+            1.0 / 6.0,
+            1e-12
+        ));
+        assert!(approx_eq(
+            res_wjacc[1].pivot_score.unwrap(),
+            5.0 / 6.0,
+            1e-12
+        ));
+
+        // 2. Randomized brute-force parity over long career (> 80 papers to exercise weighted re-sum)
+        let mut seed: u64 = 0xfeed_face_cafe_babe;
+        let mut next_u32 = || -> u32 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 32) as u32
+        };
+        let n_papers = 85usize;
+        let n_items = 10usize;
+        let mut py = Vec::with_capacity(n_papers);
+        let mut po = vec![0_u64];
+        let mut pi = Vec::new();
+        for _ in 0..n_papers {
+            py.push(2000 + (next_u32() % 20) as i16);
+            let deg = (next_u32() % 5) as usize;
+            for _ in 0..deg {
+                pi.push(next_u32() % (n_items as u32));
+            }
+            po.push(pi.len() as u64);
+        }
+        // Include a zero-weight item (item 0) to test zero-weight filtering!
+        let mut weights = compute_item_idf_weights(&po, &pi, n_items, true).unwrap();
+        weights[0] = 0.0;
+
+        let ao = [0_u64, n_papers as u64];
+        let ap: Vec<u32> = (0..n_papers as u32).collect();
+
+        for &metric in &[PivotMetric::Cosine, PivotMetric::Jaccard] {
+            for &use_weights in &[false, true] {
+                let cfg = PivotConfig {
+                    previous_k: Some(5),
+                    year_window: Some(4),
+                    strict_prior_year: true,
+                    metric,
+                };
+                let w_opt = use_weights.then_some(weights.as_slice());
+                let fast = pivot_score_weighted(&ao, &ap, &py, &po, &pi, w_opt, &cfg).unwrap();
+                let mut sorted: Vec<(i16, u32)> =
+                    (0..n_papers as u32).map(|p| (py[p as usize], p)).collect();
+                sorted.sort_unstable();
+
+                for (i, &(y_i, pid_i)) in sorted.iter().enumerate() {
+                    let mut hist: Vec<usize> = (0..i)
+                        .filter(|&j| {
+                            let y_j = sorted[j].0;
+                            y_j < y_i && (i32::from(y_i) - i32::from(y_j) <= 4)
+                        })
+                        .collect();
+                    if hist.len() > 5 {
+                        hist.drain(0..(hist.len() - 5));
+                    }
+                    let mut r_map: FxHashMap<u32, f64> = FxHashMap::default();
+                    for &j in &hist {
+                        let pj = sorted[j].1 as usize;
+                        for &it in &pi[po[pj] as usize..po[pj + 1] as usize] {
+                            let w = w_opt.map_or(1.0, |ws| ws[it as usize]);
+                            if w > 0.0 {
+                                *r_map.entry(it).or_insert(0.0) += 1.0;
+                            }
+                        }
+                    }
+                    let mut v_map: FxHashMap<u32, f64> = FxHashMap::default();
+                    let p_cur = pid_i as usize;
+                    for &it in &pi[po[p_cur] as usize..po[p_cur + 1] as usize] {
+                        let w = w_opt.map_or(1.0, |ws| ws[it as usize]);
+                        if w > 0.0 {
+                            *v_map.entry(it).or_insert(0.0) += 1.0;
+                        }
+                    }
+
+                    let expected = if r_map.is_empty() || v_map.is_empty() {
+                        None
+                    } else {
+                        let sim = match metric {
+                            PivotMetric::Cosine => {
+                                let r_norm = r_map
+                                    .iter()
+                                    .map(|(&it, &c)| {
+                                        let w = w_opt.map_or(1.0, |ws| ws[it as usize]);
+                                        (w * c) * (w * c)
+                                    })
+                                    .sum::<f64>()
+                                    .sqrt();
+                                let v_norm = v_map
+                                    .iter()
+                                    .map(|(&it, &c)| {
+                                        let w = w_opt.map_or(1.0, |ws| ws[it as usize]);
+                                        (w * c) * (w * c)
+                                    })
+                                    .sum::<f64>()
+                                    .sqrt();
+                                let dot = v_map
+                                    .iter()
+                                    .map(|(&it, &vc)| {
+                                        let w = w_opt.map_or(1.0, |ws| ws[it as usize]);
+                                        w * w * vc * r_map.get(&it).copied().unwrap_or(0.0)
+                                    })
+                                    .sum::<f64>();
+                                (dot / (r_norm * v_norm)).clamp(0.0, 1.0)
+                            }
+                            PivotMetric::Jaccard => {
+                                let mut inter = 0.0;
+                                let mut vw = 0.0;
+                                for &it in v_map.keys() {
+                                    let w = w_opt.map_or(1.0, |ws| ws[it as usize]);
+                                    vw += w;
+                                    if r_map.contains_key(&it) {
+                                        inter += w;
+                                    }
+                                }
+                                let rw: f64 = r_map
+                                    .keys()
+                                    .map(|&it| w_opt.map_or(1.0, |ws| ws[it as usize]))
+                                    .sum();
+                                (inter / (vw + rw - inter)).clamp(0.0, 1.0)
+                            }
+                        };
+                        Some((1.0 - sim).clamp(0.0, 1.0))
+                    };
+
+                    match (fast[0][i].pivot_score, expected) {
+                        (None, None) => {}
+                        (Some(g), Some(e)) => assert!(
+                            approx_eq(g, e, 1e-12),
+                            "mismatch metric={metric:?} w={use_weights} i={i}: got={g} exp={e}"
+                        ),
+                        (g, e) => panic!(
+                            "option mismatch metric={metric:?} w={use_weights} i={i}: got={g:?} exp={e:?}"
+                        ),
+                    }
+                }
+            }
+        }
+
+        // Validation errors on weights
+        assert!(pivot_score_single_weighted(
+            &author_papers,
+            &paper_years,
+            &item_offsets,
+            &items,
+            Some(&[-1.0, 1.0, 1.0]),
+            &cfg_hill
+        )
+        .is_err());
+        assert!(pivot_score_single_weighted(
+            &author_papers,
+            &paper_years,
+            &item_offsets,
+            &items,
+            Some(&[1.0]), // too short for item ID 2
+            &cfg_hill
+        )
+        .is_err());
     }
 }
