@@ -1,0 +1,25 @@
+[package]
+name = "scisci-py"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "PyO3 ABI3 + Arrow C Data Interface zero-copy Python bindings for scisci"
+
+[lib]
+name = "scisci_py"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["extension-module"]
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+arrow.workspace = true
+pyo3.workspace = true
+pyo3-arrow.workspace = true
+scisci-core.workspace = true
+
+[lints]
+workspace = true

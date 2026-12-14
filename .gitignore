@@ -1,0 +1,51 @@
+# Rust build artifacts
+/target/
+**/target/
+**/*.rs.bk
+Cargo.lock
+
+# Compiled Python extension artifacts
+*.so
+*.pyd
+*.dylib
+*.dll
+python/scisci/_core*.so
+python/scisci/_core*.pyd
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+wheels/
+
+# Virtual environments (disallowed in repo)
+.venv/
+venv/
+env/
+
+# IDE / OS noise
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Local test / scratch data
+*.parquet
+*.arrow
+*.ipc
+*.tsv
+*.csv
+*.jsonl
+*.gz
+*.xml
+!tests/fixtures/**
