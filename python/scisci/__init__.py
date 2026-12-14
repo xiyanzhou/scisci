@@ -1,8 +1,9 @@
-"""`scisci`: High-performance, low-memory Science of Science analytics library.
+"""``scisci``: Science of Science metrics and sparse citation-network analysis.
 
-Built on a minimal-dependency pure Rust core (`scisci-core`), zero-copy Apache Arrow
-C Data Interface bindings (`scisci._core`), and a general-purpose, datasource-agnostic
-Polars `LazyFrame` + streaming engine (`Dataset` / `TableSpec`).
+Computes scientometric indicators and graph metrics directly on tabular files
+(Parquet, CSV, TSV, Arrow IPC/Feather, NDJSON/JSONL, globs, directories) or in-memory
+Polars, PyArrow, and pandas tables with explicit column names, with optional direct
+file output via ``output=``.
 """
 
 from __future__ import annotations
@@ -19,6 +20,13 @@ from scisci.filters import (
     source,
     valid_abstract,
     year,
+)
+from scisci.io.tabular import (
+    OutputPath,
+    TableInput,
+    read_table,
+    scan_table,
+    write_table,
 )
 from scisci.schema import (
     CANONICAL_SCHEMAS,
@@ -39,7 +47,9 @@ __all__ = [
     "ColumnMapping",
     "Dataset",
     "Filter",
+    "OutputPath",
     "SchemaValidationError",
+    "TableInput",
     "TableName",
     "TableSchema",
     "TableSpec",
@@ -54,9 +64,12 @@ __all__ = [
     "language",
     "metrics",
     "networks",
+    "read_table",
+    "scan_table",
     "schema",
     "source",
     "valid_abstract",
     "validate_table",
+    "write_table",
     "year",
 ]

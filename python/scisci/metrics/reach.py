@@ -106,17 +106,9 @@ def field_diversity(
         and year columns are absent from ``paper_refs``.
     cite_window:
         Optional inclusive ``(min_lag, max_lag)`` filter on ``citing_year - cited_year``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
+    output:
+        Optional output path (``.parquet``, ``.csv``, ``.tsv``, ``.ipc``, ``.ndjson``)
+        to write the result to disk.
     """
     if direction not in _VALID_DIRECTIONS:
         raise ValueError(

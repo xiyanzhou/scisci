@@ -552,7 +552,7 @@ pub fn author_citation_network(
 /// diffusion of scientific credit for all authors in `author_paper`.
 ///
 /// Executes personalized PageRank (`alpha = 0.9`, `tol = 1e-10` by default) over the weighted
-/// author citation matrix $W = B C B^T$ using an exact **factored 3-SpMV** formulation:
+/// author citation matrix $W = B C B^T$ using a factored 3-SpMV formulation:
 /// 1. $\mathbf{u} = B^T (\mathbf{x} \oslash \mathbf{s}^{\text{out}})$
 /// 2. $\mathbf{v} = C^T \mathbf{u}$
 /// 3. $\mathbf{y} = B \mathbf{v}$

@@ -1,7 +1,9 @@
 """Hit paper, normalized citation, percentile, impact summary, and career hit timing metrics.
 
-All functions in this module are pure-Polars streaming pipelines accepting either
-:class:`polars.LazyFrame` or :class:`polars.DataFrame` and preserving input laziness.
+Table inputs accept file paths (``.parquet``, ``.csv``, ``.tsv``, ``.ipc``,
+``.ndjson``, or globs), Polars ``DataFrame``/``LazyFrame``, or ``pyarrow.Table``,
+with explicit ``*_col`` column names. Functions preserve ``LazyFrame`` inputs and
+accept ``output=`` to write results to disk (format inferred from suffix).
 
 References
 ----------
@@ -160,17 +162,6 @@ def normalized_citations(
         ``"per_field"`` emits one row per ``(paper, cohort)``; ``"mean"`` averages
         ``normalized_citations`` across all fields assigned to each paper (CWTS
         fractional field normalization).
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if multi_field not in _VALID_MULTI_FIELD:
         raise ValueError(
@@ -235,17 +226,6 @@ def citation_percentile(
       ``100 * (n_< + 0.5 * n_=) / N``, whose exact cohort mean is ``50.0`` even
       under arbitrary integer citation ties.
     - ``method="strict"``: strict lower-tail percentile ``100 * n_< / N``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if method not in _VALID_PERCENTILE_METHODS:
         raise ValueError(
@@ -329,7 +309,7 @@ def hit_papers(
         Upper-tail fractions in ``(0, 1]`` (default ``(0.01, 0.05, 0.10)`` producing
         ``hit_1pct``, ``hit_5pct``, ``hit_10pct``).
     method:
-        - ``"inclusive"``: boolean hit indicator ``(n_> < q * N)`` (gated by ``c > 0`` by
+        - ``"inclusive"``: boolean hit indicator ``(n_> < q * N)`` (requiring ``c > 0`` by
           default), matching Uzzi et al. (2013), Wu et al. (2019), and SciSciNet.
         - ``"fractional"``: exact Waltman & Schreiber (2013) fractional ``PP_top_p`` score
           in ``[0.0, 1.0]`` splitting boundary ties so every cohort sums to ``q * N``
@@ -343,17 +323,6 @@ def hit_papers(
         When ``True``, zero-citation papers are never hits. Defaults to ``True`` for
         ``method="inclusive"`` and ``False`` for ``method="fractional"`` (preserving the
         exact Waltman-Schreiber cohort sum ``q * N`` even when ties occur at zero).
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if method not in _VALID_HIT_METHODS:
         raise ValueError(
@@ -496,17 +465,6 @@ def group_impact_summary(
     hit_cols:
         Explicit hit columns to aggregate. When ``None``, auto-detects all columns in
         ``papers_with_metrics`` starting with ``"hit_"``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     pm_lf = _to_lazy(papers_with_metrics)
     ent_lf = _to_lazy(entity_table)
@@ -696,17 +654,6 @@ def career_hit_timing(
     - When ``hit_col`` is provided: ``hit_count``, ``mean_inter_hit_index_gap``,
       ``std_inter_hit_index_gap``, ``mean_inter_hit_year_gap``, and Goh-Barabasi
       ``burstiness = (sigma - mu) / (sigma + mu)`` (defined for ``hit_count >= 3``).
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if n_norm_mode not in _VALID_N_NORM_MODES:
         raise ValueError(
@@ -889,17 +836,6 @@ def career_hit_events(
     Returns one row per ``(author_id, paper_id)`` where ``hit_col`` is truthy / positive,
     with ``career_index``, ``n_total``, ``n_norm``, ``t_norm``, ``prev_hit_index_gap``,
     and ``prev_hit_year_gap``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if n_norm_mode not in _VALID_N_NORM_MODES:
         raise ValueError(
@@ -977,19 +913,7 @@ def citation_rank(
 ) -> Frame:
     """Compute within-cohort 0-indexed citation rank (optionally normalized to ``[0, 1]``).
 
-    Fixes legacy division-by-zero ``NaN`` behavior on singleton cohorts by returning
-    ``0.0`` when ``normalized=True`` and cohort size is ``1``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
+    Returns ``0.0`` for singleton cohorts when ``normalized=True``.
     """
     if tie_method not in _VALID_RANK_TIE_METHODS:
         raise ValueError(

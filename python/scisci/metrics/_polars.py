@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Sequence
 from typing import Any, TypeAlias
 
 import polars as pl
 
-from scisci.io.tabular import OutputPath, TableInput, finalize_output, is_table_source, scan_table
+from scisci.io.tabular import (
+    OutputPath,
+    TableInput,
+    finalize_output,
+    is_table_source,
+    scan_table,
+    write_table,
+)
 from scisci.schema import Cols, SchemaValidationError
 
 #: Any accepted table argument: files/globs/directories/paths, Arrow/pandas tables, or Polars frames.
@@ -25,19 +33,25 @@ def _to_lazy(frame: Frame) -> pl.LazyFrame:
 
 def _preserve_frame_type(
     result: pl.LazyFrame,
-    *inputs: Frame | None,
+    *inputs: Any,
     output: OutputPath | None = None,
-) -> Frame:
+) -> pl.LazyFrame | pl.DataFrame:
     """Return a lazy result when any input is lazy, else stream-collect (and write ``output``).
 
     Laziness rule: a ``polars.LazyFrame`` input keeps the result lazy (the output file is
-    still written eagerly when ``output`` is given); every other input form — ``DataFrame``,
-    PyArrow/pandas table, file path, glob, directory, or list of paths — yields an eager
+    still written eagerly when ``output`` is given); every other input form (``DataFrame``,
+    PyArrow/pandas table, file path, glob, directory, or list of paths) yields an eager
     ``polars.DataFrame`` collected with the streaming engine.
     """
     if any(isinstance(inp, pl.LazyFrame) for inp in inputs):
-        return finalize_output(result, output)
-    return finalize_output(result.collect(engine="streaming"), output)
+        if output is not None:
+            df = write_table(result, output)
+            return df.lazy()
+        return result
+    df = result.collect(engine="streaming")
+    if output is not None:
+        write_table(df, output)
+    return df
 
 
 def _require_columns(
@@ -100,6 +114,11 @@ def _focus_ids_lazy(
     col_name: str,
 ) -> pl.LazyFrame:
     """Normalize a focus-ID collection/Series/table into a deduplicated 1-column ``LazyFrame``."""
+    if isinstance(focus_ids, (bytes, bytearray)):
+        raise TypeError(
+            f"focus_paper_ids must be a sequence, table/file path, polars.Series, or "
+            f"DataFrame/LazyFrame of IDs, not {type(focus_ids).__name__!r}"
+        )
     if isinstance(focus_ids, pl.Series):
         return (
             pl.DataFrame({col_name: focus_ids.cast(id_dtype)})
@@ -107,7 +126,9 @@ def _focus_ids_lazy(
             .filter(pl.col(col_name).is_not_null())
             .unique()
         )
-    if isinstance(focus_ids, (pl.LazyFrame, pl.DataFrame)) or is_table_source(focus_ids):
+    if isinstance(focus_ids, (pl.LazyFrame, pl.DataFrame, str, os.PathLike)) or is_table_source(
+        focus_ids
+    ):
         lf = _to_lazy(focus_ids)
         schema = lf.collect_schema()
         if not schema:
@@ -128,6 +149,8 @@ def _focus_ids_lazy(
 
 __all__ = [
     "Frame",
+    "OutputPath",
+    "TableInput",
     "_focus_ids_lazy",
     "_format_hit_col_name",
     "_over",
@@ -135,4 +158,7 @@ __all__ = [
     "_require_columns",
     "_resolve_metric_col",
     "_to_lazy",
+    "finalize_output",
+    "scan_table",
+    "write_table",
 ]

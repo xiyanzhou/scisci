@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "PyO3 ABI3 + Arrow C Data Interface zero-copy Python bindings for scisci"
+description = "Python extension bindings for scisci built with PyO3 and Arrow."
 
 [lib]
 name = "scisci_py"

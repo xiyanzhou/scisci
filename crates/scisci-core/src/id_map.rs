@@ -1,22 +1,18 @@
-//! Compact bidirectional ID interner mapping external identifiers to dense `u32` node IDs.
+//! Bidirectional ID interner mapping external identifiers to dense `u32` node IDs.
 //!
-//! Science of Science graphs commonly contain hundreds of millions of nodes (papers, authors,
-//! institutions, venues, fields). Storing external IDs directly in edge lists wastes memory and
-//! destroys CPU cache locality. [`IdInterner`] assigns each unique external ID a contiguous dense
-//! [`NodeId`] (`u32`, 4 bytes/node, up to `u32::MAX - 1` = 4,294,967,294 unique nodes; `u32::MAX`
-//! is reserved as [`INVALID_NODE_ID`]).
+//! [`IdInterner`] assigns each unique external ID a contiguous [`NodeId`] (`u32`, 4 bytes/node,
+//! up to `u32::MAX - 1` = 4,294,967,294 unique nodes; `u32::MAX` is reserved as
+//! [`INVALID_NODE_ID`]).
 //!
-//! # Fast Paths
-//! 1. **Zero-hash direct lookup**: For dense numeric or single-prefix OpenAlex-style IDs
-//!    (`0..direct_limit`), lookups and insertions index directly into a flat `Vec<NodeId>` with
-//!    zero hashing and zero heap string allocations.
-//! 2. **Zero-string-allocation numeric/prefixed map**: For sparse `u64` or OpenAlex-style
-//!    prefix+digits IDs (`W2741809807`, `A1234`, `I42`, `S10`, `C9`, `T7`, `F5`), IDs are bit-packed
-//!    into a single `u64` key inside an [`FxHashMap`] — avoiding `String` allocations entirely.
-//! 3. **General UTF-8 string interner**: Arbitrary strings (DOIs, WOS UIDs, Semantic Scholar
-//!    hashes, or leading-zero strings like `"00123"`) are stored contiguously in a packed
-//!    byte arena and indexed via [`FxHashMap<Box<str>, NodeId>`] with zero-allocation `&str`
-//!    lookups and 100% lossless roundtripping.
+//! # Fast paths
+//! 1. Direct lookup: dense numeric or single-prefix OpenAlex-style IDs (`0..direct_limit`) index
+//!    directly into a flat `Vec<NodeId>` without hashing or string allocation.
+//! 2. Bit-packed numeric/prefixed map: sparse `u64` or OpenAlex-style prefix+digits IDs
+//!    (`W2741809807`, `A1234`, `I42`, `S10`, `C9`, `T7`, `F5`) are packed into a `u64` key in an
+//!    [`FxHashMap`] without allocating `String`s.
+//! 3. General UTF-8 string interner: arbitrary strings (DOIs, WOS UIDs, Semantic Scholar hashes,
+//!    or leading-zero strings like `"00123"`) are stored contiguously in a packed byte arena and
+//!    indexed via [`FxHashMap<Box<str>, NodeId>`] for lossless roundtripping.
 
 use std::fmt::{self, Write as _};
 

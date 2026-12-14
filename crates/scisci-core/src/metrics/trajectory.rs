@@ -1736,7 +1736,7 @@ fn fit_piecewise_linear_with_buf(
     };
 
     // Sweep all interior intervals [x_k, x_{k+1}] for k in 1..=(n - 3),
-    // ensuring at least 2 points on each side (identifiability of m1 and m2).
+    // leaving at least 2 points on each side so m1 and m2 are identifiable.
     for k in 1..=(n - 3) {
         let a = pref.x[k];
         let b_end = pref.x[k + 1];

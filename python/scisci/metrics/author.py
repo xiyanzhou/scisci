@@ -1,14 +1,9 @@
 """Author productivity, impact indices, career trajectories, and topic-switching metrics.
 
-Every table argument accepts a ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` path (or glob),
-a Polars ``DataFrame``/``LazyFrame``, or a ``pyarrow.Table``, with explicit ``*_col`` column names.
-Every function takes ``output=`` to also write the result to a table file.
-
-Combines pure-Polars streaming metrics (``author_productivity``,
-``author_yearly_productivity``, ``author_career_span``, ``author_top_field``) with
-zero-copy Rust-backed kernels (``h_index``, ``g_index``, ``c_index``, ``p_index``,
-``q_factor``, ``career_hotstreak``, ``yearly_productivity_trajectory``,
-``pivot_score``, ``career_cociting_network_topics``).
+Table inputs accept file paths (``.parquet``, ``.csv``, ``.tsv``, ``.ipc``,
+``.ndjson``, or globs), Polars ``DataFrame``/``LazyFrame``, or ``pyarrow.Table``,
+with explicit ``*_col`` column names. Pass ``output=`` to any function to write
+its result to disk (format inferred from suffix).
 """
 
 from __future__ import annotations
@@ -65,17 +60,6 @@ def author_productivity(
     """Compute distinct publication count per author.
 
     Returns ``(author_id, productivity: UInt32)``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     pa_lf = _to_lazy(paper_authors)
     _require_columns(pa_lf, [author_col, paper_col], table_name="paper_authors")
@@ -102,17 +86,6 @@ def author_yearly_productivity(
 
     If ``papers`` is ``None``, ``year_col`` is read directly from ``paper_authors``.
     Returns ``(author_id, year, yearly_productivity: UInt32)``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     pa_lf = _to_lazy(paper_authors)
 
@@ -161,17 +134,6 @@ def author_career_span(
 
     ``career_length`` equals ``end_year - start_year`` (``0`` for a single-year career),
     or ``end_year - start_year + 1`` when ``inclusive=True``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     pa_lf = _to_lazy(paper_authors)
 
@@ -231,17 +193,6 @@ def author_top_field(
     When ``fractional_field_counts=True``, each multi-field paper contributes ``1 / |F(p)|``
     to each of its assigned fields; otherwise each ``(paper, field)`` contributes ``1.0``.
     Returns ``(author_id, field_id, field_weight)``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     pa_lf = _to_lazy(paper_authors)
     pf_lf = _to_lazy(paper_fields)
@@ -362,17 +313,6 @@ def h_index(
 
     Accepts either ``(paper_authors, papers)`` or a pre-joined frame with ``papers=None``.
     Returns columns ``[author_id, h_index]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df = _collect_author_citations(
@@ -398,17 +338,6 @@ def g_index(
     """Compute Egghe's g-index per author in Rust.
 
     Returns columns ``[author_id, g_index]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df = _collect_author_citations(
@@ -434,17 +363,6 @@ def c_index(
     """Compute maximum citation count (c-index) per author in Rust.
 
     Returns columns ``[author_id, c_index]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df = _collect_author_citations(
@@ -470,17 +388,6 @@ def p_index(
     """Compute count of cited papers (p-index) per author in Rust.
 
     Returns columns ``[author_id, p_index]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df = _collect_author_citations(
@@ -508,17 +415,6 @@ def q_factor(
     """Compute Sinatra et al. (2016) Q-factor per author in Rust.
 
     Returns columns ``[author_id, q_factor]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df = _collect_author_citations(
@@ -563,20 +459,9 @@ def career_hotstreak(
     - ``authors`` has ``[author_id, streak_count, baseline, error, objective, window_size]``
     - ``streaks`` has ``[author_id, streak_index, gamma, start, end, smoothed_start, smoothed_end]``
 
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
-
-    With ``output=``, the primary ``authors`` table is written to the given path and
-    ``streaks`` is written beside it with the field name inserted before the suffix
-    (for example ``result.parquet`` plus ``result.streaks.parquet``).
+    With ``output=``, the ``authors`` table is written to the given path and
+    ``streaks`` is written beside it with ``.streaks`` inserted before the suffix
+    (for example ``result.parquet`` and ``result.streaks.parquet``).
     """
     core = _get_core()
     pa_lf = _to_lazy(paper_authors)
@@ -679,17 +564,6 @@ def yearly_productivity_trajectory(
     ``count_col="yearly_productivity"``, with fallback to ``"productivity"`` or ``"count"``).
 
     Returns columns ``[author_id, t_break, b, m1, m2, rss]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     schema = _schema_of(yearly_counts)
@@ -743,17 +617,6 @@ def pivot_score(
 
     Returns columns ``[author_id, paper_id, year, pivot_score, similarity,
     cosine_similarity]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     pa_df = _collect_columns(
@@ -884,20 +747,9 @@ def career_cociting_network_topics(
       switch_probability, null_switch_mean, null_switch_std, switch_z_score,
       relative_switching]``
 
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
-
-    With ``output=``, the primary ``papers`` table is written to the given path and
-    ``authors`` is written beside it with the field name inserted before the suffix
-    (for example ``result.parquet`` plus ``result.authors.parquet``).
+    With ``output=``, the ``papers`` table is written to the given path and
+    ``authors`` is written beside it with ``.authors`` inserted before the suffix
+    (for example ``result.parquet`` and ``result.authors.parquet``).
     """
     core = _get_core()
     pa_df = _collect_columns(

@@ -1,8 +1,12 @@
-"""Rust-backed embedding-space semantic scientometric metrics.
+"""Embedding-space semantic metrics backed by ``scisci._core``.
 
-Accepts Polars ``Array(Float32/Float64, D)`` (zero-copy ``FixedSizeList``) or
-``List(Float32/Float64)`` embedding columns and dispatches directly to the 4-way
-auto-vectorized Rust kernels in ``scisci._core``:
+Table arguments accept file paths (``.parquet``, ``.csv``, ``.tsv``, ``.ipc``,
+``.ndjson``, globs) or Polars/PyArrow frames with explicit ``*_col`` column names.
+Embedding columns may be ``Array(Float32/Float64, D)``, ``List(Float32/Float64)``,
+or JSON/bracketed string vectors from CSV/TSV files. Pass ``output=`` to write
+the returned ``DataFrame`` directly to disk.
+
+Covers:
 
 - ``embedding_novelty`` (Shibayama, Yin & Matsumoto 2021 *PLOS ONE*)
 - ``semantic_reference_distance`` (focal-to-reference centroid & mean cosine distance)
@@ -46,17 +50,6 @@ def embedding_novelty(
     """Compute Shibayama et al. (2021) embedding novelty over pairwise referenced vectors.
 
     Returns columns ``[paper_id, mean, max, p90, p95, median, std, valid_ref_count]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     refs_df = _collect_columns(
@@ -113,17 +106,6 @@ def semantic_reference_distance(
     """Compute focal-to-reference semantic centroid and mean pairwise cosine distance.
 
     Returns columns ``[paper_id, ref_centroid_distance, mean_ref_distance, valid_ref_count]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     refs_df = _collect_columns(
@@ -182,17 +164,6 @@ def semantic_disruption(
     Returns columns ``[paper_id, ref_centroid_distance, mean_ref_distance,
     cite_centroid_distance, cite_ref_centroid_distance, semantic_disruption,
     citing_semantic_dispersion, valid_ref_count, valid_cite_count]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     refs_df = _collect_columns(
@@ -266,17 +237,6 @@ def semantic_career_pivot(
 
     Returns columns ``[author_id, paper_id, year, pivot_distance, cosine_similarity,
     prior_valid_count]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     pa_df = _collect_columns(

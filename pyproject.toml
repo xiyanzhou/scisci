@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "scisci"
 version = "0.1.0"
-description = "High-performance, low-memory Science of Science analytics library powered by Rust, Arrow, and Polars."
+description = "Science of Science metrics and network analysis library in Rust and Polars."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

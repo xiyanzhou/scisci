@@ -1,4 +1,4 @@
-"""Lightweight DOI and inverted-index abstract normalization utilities for `scisci`.
+"""DOI and inverted-index abstract normalization helpers.
 
 Polars expression helpers compile to native lazy expressions for streaming execution.
 """

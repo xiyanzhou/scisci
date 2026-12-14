@@ -478,7 +478,7 @@ fn louvain_on_symmetric(orig_sym: WeightedCsr, config: &LouvainConfig) -> Result
             break;
         }
 
-        // Phase 2: Coarsen graph into `num_new_comms` super-nodes, preserving self-loops!
+        // Phase 2: Coarsen graph into `num_new_comms` super-nodes while keeping self-loops.
         let nnz = current_graph.nnz();
         let mut coarse_rows = Vec::with_capacity(nnz);
         let mut coarse_cols = Vec::with_capacity(nnz);

@@ -1,7 +1,7 @@
 //! Multiscale disparity backbone extraction, Schubert-Glanzel normalization, and thresholding.
 //!
 //! All filters operate directly on flat [`WeightedCsr`] matrices in $O(\text{nnz})$ time and
-//! $O(\text{nnz} + N)$ memory, never materializing dense $N \times N$ arrays.
+//! $O(\text{nnz} + N)$ memory, without dense $N \times N$ arrays.
 
 use rayon::prelude::*;
 
@@ -17,7 +17,7 @@ pub struct BackboneConfig {
     /// Significance level `alpha` in `[0.0, 1.0]` (default: `0.05`).
     /// Edges with disparity p-value `alpha_ij < alpha` are retained.
     pub alpha: f64,
-    /// When `false` (default, `pyscisci` parity), evaluates each directed edge `(i, j)` using
+    /// When `false` (default), evaluates each directed edge `(i, j)` using
     /// source node `i`'s strength and out-degree alone.
     /// When `true` (Serrano et al. 2009 undirected networks), retains `{i, j}` if it is
     /// statistically significant from *either* endpoint `i` or `j` (expects a symmetric matrix).
@@ -340,13 +340,13 @@ mod tests {
         ];
         let g = WeightedCsr::from_weighted_pairs(4, &edges, false).unwrap();
 
-        // Directed (pyscisci parity): ONLY (0, 1) passes!
+        // Directed: only (0, 1) passes.
         let dir = extract_multiscale_backbone(&g, &BackboneConfig::default()).unwrap();
         assert_eq!(dir.nnz(), 1);
         assert_eq!(dir.edge_weight(0, 1), Some(90.0));
         assert_eq!(dir.edge_weight(1, 0), None);
 
-        // Undirected (Serrano 2009): BOTH (0, 1) and (1, 0) pass!
+        // Undirected (Serrano 2009): both (0, 1) and (1, 0) pass.
         let undir = extract_multiscale_backbone(
             &g,
             &BackboneConfig {
@@ -361,7 +361,7 @@ mod tests {
         assert_eq!(undir.edge_weight(1, 0), Some(90.0));
         assert_eq!(undir.edge_weight(3, 0), None);
 
-        // Undirected + keep_degree1=true: keeps {0, 1} AND leaf edge {0, 3} symmetrically!
+        // Undirected with keep_degree1=true: keeps {0, 1} and leaf edge {0, 3} symmetrically.
         let undir_deg1 = extract_multiscale_backbone(
             &g,
             &BackboneConfig {
@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn backbone_single_edge_and_validation() {
-        // 1-nnz graph (triggers pyscisci .squeeze() crash!)
+        // Single-edge (1-nnz) graph.
         let single = WeightedCsr::from_weighted_pairs(2, &[(0, 1, 10.0)], false).unwrap();
         let dropped = extract_multiscale_backbone(&single, &BackboneConfig::default()).unwrap();
         assert_eq!(dropped.nnz(), 0);

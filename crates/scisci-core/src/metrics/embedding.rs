@@ -1,5 +1,5 @@
 //! Embedding-space scientometric kernels (Shibayama, Yin & Matsumoto 2021 *PLOS ONE*;
-//! Kozlowski et al. 2022 *PNAS*; modern 2024–2026 semantic SciSci).
+//! Kozlowski et al. 2022 *PNAS*).
 //!
 //! Pre-normalizes contiguous row-major `f32` or `f64` embedding matrices into unit-L2 vectors
 //! once via Rayon (marking zero-norm, non-finite, or masked rows invalid), then evaluates safe

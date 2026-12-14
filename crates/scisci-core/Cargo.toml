@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Core Rust engine for scisci: ID interning, CSR/CSC graphs, and scientometric metrics"
+description = "Core Rust library for scisci: ID interning, sparse graphs, and scientometric metrics."
 
 [dependencies]
 rayon.workspace = true

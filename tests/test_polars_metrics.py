@@ -1,4 +1,4 @@
-"""Comprehensive unit tests for pure-Polars streaming scientometric metric modules."""
+"""Unit tests for Polars-based scientometric metric functions."""
 
 from __future__ import annotations
 

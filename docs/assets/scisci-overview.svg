@@ -1,346 +1,123 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1428" viewBox="0 0 2000 1428">
-<rect width="2000" height="1428" fill="#f7f8fb"/>
-<rect x="0" y="0" width="2000" height="6" fill="#2563eb"/>
-<g transform="translate(64,52)">
-<rect width="76" height="76" rx="20" fill="#1d2942"/>
-<circle cx="22" cy="24" r="4.6" fill="#ffffff" opacity="0.92"/>
-<circle cx="54" cy="20" r="4.6" fill="#ffffff" opacity="0.92"/>
-<circle cx="38" cy="40" r="4.6" fill="#ffffff" opacity="0.92"/>
-<circle cx="20" cy="56" r="4.6" fill="#ffffff" opacity="0.92"/>
-<circle cx="56" cy="56" r="4.6" fill="#ffffff" opacity="0.92"/>
-<path d="M22 24 L38 40 L54 20 M38 40 L20 56 M38 40 L56 56" stroke="#8fb4ff" stroke-width="1.8" fill="none" opacity="0.85"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="760" viewBox="0 0 1600 760">
+<rect x="1.5" y="1.5" width="1597" height="757" rx="28" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="2"/>
+<rect x="390.0" y="44" width="820" height="58" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.6"/>
+<text x="418.0" y="78" font-family="Noto Sans" font-size="14" font-weight="700" letter-spacing="1.4" fill="#64748B">INPUTS</text>
+<line x1="538.0" y1="60" x2="538.0" y2="86" stroke="#E2E8F0" stroke-width="1.5"/>
+<rect x="562.0" y="55" width="145.5" height="36" rx="10" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/>
+<text x="634.8" y="78" text-anchor="middle" font-family="Noto Sans" font-size="16" font-weight="600" fill="#0F172A">CSV</text>
+<rect x="721.5" y="55" width="145.5" height="36" rx="10" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/>
+<text x="794.2" y="78" text-anchor="middle" font-family="Noto Sans" font-size="16" font-weight="600" fill="#0F172A">TSV</text>
+<rect x="881.0" y="55" width="145.5" height="36" rx="10" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/>
+<text x="953.8" y="78" text-anchor="middle" font-family="Noto Sans" font-size="16" font-weight="600" fill="#0F172A">Parquet</text>
+<rect x="1040.5" y="55" width="145.5" height="36" rx="10" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/>
+<text x="1113.2" y="78" text-anchor="middle" font-family="Noto Sans" font-size="16" font-weight="600" fill="#0F172A">DataFrame</text>
+<path d="M800 108 L800 138 M792 130 L800 139 L808 130" stroke="#94A3B8" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<g transform="translate(64.0,150.0)">
+<rect width="472.0" height="218" rx="18" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+<path d="M18 0 H454.0 A18 18 0 0 1 472.0 18 V54 H0 V18 A18 18 0 0 1 18 0 Z" fill="#EFF6FF"/>
+<line x1="0" y1="54" x2="472.0" y2="54" stroke="#E2E8F0" stroke-width="1"/>
+<circle cx="28" cy="27" r="6.5" fill="#2563EB" opacity="0.22"/>
+<circle cx="28" cy="27" r="3.4" fill="#2563EB"/>
+<text x="46" y="33" font-family="Noto Sans" font-size="19.5" font-weight="700" fill="#0F172A">Impact &amp; Disruption</text>
+<circle cx="28" cy="84.5" r="3.2" fill="#2563EB" opacity="0.85"/>
+<text x="46" y="90" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Disruption (CD, DI<tspan dy="4" font-size="12.5">nok</tspan><tspan dy="-4">)</tspan></text>
+<circle cx="28" cy="119.5" r="3.2" fill="#2563EB" opacity="0.85"/>
+<text x="46" y="125" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">RCR &amp; Hit Papers</text>
+<circle cx="28" cy="154.5" r="3.2" fill="#2563EB" opacity="0.85"/>
+<text x="46" y="160" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Sleeping Beauty</text>
+<circle cx="28" cy="189.5" r="3.2" fill="#2563EB" opacity="0.85"/>
+<text x="46" y="195" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">WSB Long-term Impact</text>
 </g>
-<text x="164" y="86" font-family="Noto Sans" font-size="40" font-weight="800" fill="#172033">scisci</text>
-<text x="282" y="86" font-family="Noto Sans" font-size="19" fill="#5c6779">Science of Science metrics and network analysis</text>
-<text x="164" y="116" font-family="Noto Sans" font-size="14.5" fill="#5c6779">Bibliographic tables in, indicators and graphs out. Files plus column names, no dataset wrapper.</text>
-<g transform="translate(64,160)">
-<rect width="520" height="168" rx="16" fill="#ffffff" stroke="#e4e8f0" stroke-width="1.2"/>
-<text x="24" y="30" font-family="Noto Sans" font-size="11" font-weight="700" letter-spacing="1.6" fill="#2563eb">INPUTS</text>
-<text x="24" y="60" font-family="Noto Sans" font-size="12.4" font-weight="700" fill="#172033">Files</text>
-<text x="24" y="78" font-family="Noto Sans" font-size="11.6" fill="#5c6779">CSV · TSV · Parquet · Arrow IPC · NDJSON, optional gzip</text>
-<text x="24" y="102" font-family="Noto Sans" font-size="12.4" font-weight="700" fill="#172033">Layouts</text>
-<text x="24" y="120" font-family="Noto Sans" font-size="11.6" fill="#5c6779">single file · glob · directory · list of paths</text>
-<text x="24" y="144" font-family="Noto Sans" font-size="12.4" font-weight="700" fill="#172033">Tables</text>
-<text x="24" y="162" font-family="Noto Sans" font-size="11.6" fill="#5c6779">Polars · PyArrow · pandas · Arrow C stream</text>
+<g transform="translate(564.0,150.0)">
+<rect width="472.0" height="218" rx="18" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+<path d="M18 0 H454.0 A18 18 0 0 1 472.0 18 V54 H0 V18 A18 18 0 0 1 18 0 Z" fill="#ECFEFF"/>
+<line x1="0" y1="54" x2="472.0" y2="54" stroke="#E2E8F0" stroke-width="1"/>
+<circle cx="28" cy="27" r="6.5" fill="#0E7490" opacity="0.22"/>
+<circle cx="28" cy="27" r="3.4" fill="#0E7490"/>
+<text x="46" y="33" font-family="Noto Sans" font-size="19.5" font-weight="700" fill="#0F172A">Novelty &amp; Reach</text>
+<circle cx="28" cy="84.5" r="3.2" fill="#0E7490" opacity="0.85"/>
+<text x="46" y="90" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Uzzi Novelty</text>
+<circle cx="28" cy="119.5" r="3.2" fill="#0E7490" opacity="0.85"/>
+<text x="46" y="125" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Recombination</text>
+<circle cx="28" cy="154.5" r="3.2" fill="#0E7490" opacity="0.85"/>
+<text x="46" y="160" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Rao-Stirling</text>
+<circle cx="28" cy="189.5" r="3.2" fill="#0E7490" opacity="0.85"/>
+<text x="46" y="195" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Field Diversity</text>
 </g>
-<g transform="translate(612,160)">
-<rect width="420" height="168" rx="16" fill="#ffffff" stroke="#e4e8f0" stroke-width="1.2"/>
-<text x="24" y="30" font-family="Noto Sans" font-size="11" font-weight="700" letter-spacing="1.6" fill="#7c5cd6">CORE</text>
-<text x="24" y="60" font-family="Noto Sans" font-size="12.4" font-weight="700" fill="#172033">scisci.metrics</text>
-<text x="24" y="78" font-family="Noto Sans" font-size="11.6" fill="#5c6779">56 indicator functions</text>
-<text x="24" y="102" font-family="Noto Sans" font-size="12.4" font-weight="700" fill="#172033">scisci.networks</text>
-<text x="24" y="120" font-family="Noto Sans" font-size="11.6" fill="#5c6779">construction and graph analysis</text>
-<text x="24" y="144" font-family="Noto Sans" font-size="12.4" font-weight="700" fill="#172033">I/O contract</text>
-<text x="24" y="162" font-family="Noto Sans" font-size="11.6" fill="#5c6779">explicit *_col names, optional output=</text>
+<g transform="translate(1064.0,150.0)">
+<rect width="472.0" height="218" rx="18" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+<path d="M18 0 H454.0 A18 18 0 0 1 472.0 18 V54 H0 V18 A18 18 0 0 1 18 0 Z" fill="#FFF1F2"/>
+<line x1="0" y1="54" x2="472.0" y2="54" stroke="#E2E8F0" stroke-width="1"/>
+<circle cx="28" cy="27" r="6.5" fill="#BE123C" opacity="0.22"/>
+<circle cx="28" cy="27" r="3.4" fill="#BE123C"/>
+<text x="46" y="33" font-family="Noto Sans" font-size="19.5" font-weight="700" fill="#0F172A">Author Careers</text>
+<circle cx="28" cy="84.5" r="3.2" fill="#BE123C" opacity="0.85"/>
+<text x="46" y="90" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">h / g / c / p-index</text>
+<circle cx="28" cy="119.5" r="3.2" fill="#BE123C" opacity="0.85"/>
+<text x="46" y="125" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Q-factor</text>
+<circle cx="28" cy="154.5" r="3.2" fill="#BE123C" opacity="0.85"/>
+<text x="46" y="160" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Hot Streaks</text>
+<circle cx="28" cy="189.5" r="3.2" fill="#BE123C" opacity="0.85"/>
+<text x="46" y="195" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Research Pivot</text>
 </g>
-<g transform="translate(1060,160)">
-<rect width="876" height="168" rx="16" fill="#ffffff" stroke="#e4e8f0" stroke-width="1.2"/>
-<text x="24" y="30" font-family="Noto Sans" font-size="11" font-weight="700" letter-spacing="1.6" fill="#0f8b8d">OUTPUTS</text>
-<text x="24" y="60" font-family="Noto Sans" font-size="12.4" font-weight="700" fill="#172033">Tables</text>
-<text x="24" y="78" font-family="Noto Sans" font-size="11.6" fill="#5c6779">DataFrame, or CSV · TSV · Parquet · IPC · NDJSON</text>
-<text x="24" y="102" font-family="Noto Sans" font-size="12.4" font-weight="700" fill="#172033">Graphs</text>
-<text x="24" y="120" font-family="Noto Sans" font-size="11.6" fill="#5c6779">weighted edge lists and node attributes</text>
-<text x="24" y="144" font-family="Noto Sans" font-size="12.4" font-weight="700" fill="#172033">Summaries</text>
-<text x="24" y="162" font-family="Noto Sans" font-size="11.6" fill="#5c6779">communities, centralities, components, cores</text>
+<g transform="translate(64.0,394.0)">
+<rect width="472.0" height="218" rx="18" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+<path d="M18 0 H454.0 A18 18 0 0 1 472.0 18 V54 H0 V18 A18 18 0 0 1 18 0 Z" fill="#FFFBEB"/>
+<line x1="0" y1="54" x2="472.0" y2="54" stroke="#E2E8F0" stroke-width="1"/>
+<circle cx="28" cy="27" r="6.5" fill="#B45309" opacity="0.22"/>
+<circle cx="28" cy="27" r="3.4" fill="#B45309"/>
+<text x="46" y="33" font-family="Noto Sans" font-size="19.5" font-weight="700" fill="#0F172A">Teams &amp; Geography</text>
+<circle cx="28" cy="84.5" r="3.2" fill="#B45309" opacity="0.85"/>
+<text x="46" y="90" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Team Freshness</text>
+<circle cx="28" cy="119.5" r="3.2" fill="#B45309" opacity="0.85"/>
+<text x="46" y="125" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Chaperone Index</text>
+<circle cx="28" cy="154.5" r="3.2" fill="#B45309" opacity="0.85"/>
+<text x="46" y="160" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Collaboration Scope</text>
+<circle cx="28" cy="189.5" r="3.2" fill="#B45309" opacity="0.85"/>
+<text x="46" y="195" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Geo Dispersion</text>
 </g>
-<path d="M588 244.0 h16 m-6 -6 l6 6 l-6 6" stroke="#9aa5b8" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M1036 244.0 h16 m-6 -6 l6 6 l-6 6" stroke="#9aa5b8" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-<g transform="translate(64,392)">
-<rect width="605.3333333333334" height="214" rx="16" fill="#ffffff" stroke="#e4e8f0" stroke-width="1.2"/>
-<rect x="0" y="0" width="5" height="214" rx="2.5" fill="#2563eb"/>
-<circle cx="30" cy="28" r="7" fill="#2563eb" opacity="0.18"/>
-<circle cx="30" cy="28" r="3.2" fill="#2563eb"/>
-<text x="48" y="33" font-family="Noto Sans" font-size="17" font-weight="700" fill="#172033">Publication impact</text>
-<circle cx="28" cy="56" r="2.6" fill="#2563eb"/>
-<text x="40" y="60" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">disruption_index</text>
-<text x="300" y="60" font-family="Noto Sans" font-size="10.9" fill="#5c6779">CD, DI, m-index, disruptive and consolidating shares</text>
-<circle cx="28" cy="80" r="2.6" fill="#2563eb"/>
-<text x="40" y="84" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">disruption_nok</text>
-<text x="300" y="84" font-family="Noto Sans" font-size="10.9" fill="#5c6779">disruption ratio without the n_k term</text>
-<circle cx="28" cy="104" r="2.6" fill="#2563eb"/>
-<text x="40" y="108" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">multidimensional_impact</text>
-<text x="300" y="108" font-family="Noto Sans" font-size="10.9" fill="#5c6779">citation depth, breadth, induced subgraph size</text>
-<circle cx="28" cy="128" r="2.6" fill="#2563eb"/>
-<text x="40" y="132" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">sleeping_beauty</text>
-<text x="300" y="132" font-family="Noto Sans" font-size="10.9" fill="#5c6779">beauty coefficient, awakening time and year</text>
-<circle cx="28" cy="152" r="2.6" fill="#2563eb"/>
-<text x="40" y="156" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">longterm_impact</text>
-<text x="300" y="156" font-family="Noto Sans" font-size="10.9" fill="#5c6779">long-term citation fit, projected total</text>
-<circle cx="28" cy="176" r="2.6" fill="#2563eb"/>
-<text x="40" y="180" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">reference_age_stats</text>
-<text x="300" y="180" font-family="Noto Sans" font-size="10.9" fill="#5c6779">reference age spread, Price index, hotspot flag</text>
+<g transform="translate(564.0,394.0)">
+<rect width="472.0" height="218" rx="18" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+<path d="M18 0 H454.0 A18 18 0 0 1 472.0 18 V54 H0 V18 A18 18 0 0 1 18 0 Z" fill="#F5F3FF"/>
+<line x1="0" y1="54" x2="472.0" y2="54" stroke="#E2E8F0" stroke-width="1"/>
+<circle cx="28" cy="27" r="6.5" fill="#6D28D9" opacity="0.22"/>
+<circle cx="28" cy="27" r="3.4" fill="#6D28D9"/>
+<text x="46" y="33" font-family="Noto Sans" font-size="19.5" font-weight="700" fill="#0F172A">Embeddings &amp; Credit</text>
+<circle cx="28" cy="84.5" r="3.2" fill="#6D28D9" opacity="0.85"/>
+<text x="46" y="90" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Semantic Disruption</text>
+<circle cx="28" cy="119.5" r="3.2" fill="#6D28D9" opacity="0.85"/>
+<text x="46" y="125" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Embedding Novelty</text>
+<circle cx="28" cy="154.5" r="3.2" fill="#6D28D9" opacity="0.85"/>
+<text x="46" y="160" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Credit Diffusion</text>
+<circle cx="28" cy="189.5" r="3.2" fill="#6D28D9" opacity="0.85"/>
+<text x="46" y="195" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Journal Impact</text>
 </g>
-<g transform="translate(64,630)">
-<rect width="605.3333333333334" height="310" rx="16" fill="#ffffff" stroke="#e4e8f0" stroke-width="1.2"/>
-<rect x="0" y="0" width="5" height="310" rx="2.5" fill="#0f8b8d"/>
-<circle cx="30" cy="28" r="7" fill="#0f8b8d" opacity="0.18"/>
-<circle cx="30" cy="28" r="3.2" fill="#0f8b8d"/>
-<text x="48" y="33" font-family="Noto Sans" font-size="17" font-weight="700" fill="#172033">Citation normalization and hits</text>
-<circle cx="28" cy="56" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="60" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">normalized_citations</text>
-<text x="300" y="60" font-family="Noto Sans" font-size="10.9" fill="#5c6779">field-and-year mean normalized score</text>
-<circle cx="28" cy="80" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="84" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">citation_percentile</text>
-<text x="300" y="84" font-family="Noto Sans" font-size="10.9" fill="#5c6779">within-cohort percentile, mid-rank or lower-tail</text>
-<circle cx="28" cy="104" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="108" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">citation_rank</text>
-<text x="300" y="108" font-family="Noto Sans" font-size="10.9" fill="#5c6779">within-cohort rank, optional [0, 1] scaling</text>
-<circle cx="28" cy="128" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="132" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">hit_papers</text>
-<text x="300" y="132" font-family="Noto Sans" font-size="10.9" fill="#5c6779">top 1%, 5%, 10% hit flags with tie handling</text>
-<circle cx="28" cy="152" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="156" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">group_impact_summary</text>
-<text x="300" y="156" font-family="Noto Sans" font-size="10.9" fill="#5c6779">MNCS, mean percentile, hit shares per entity</text>
-<circle cx="28" cy="176" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="180" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">netnormcite_index</text>
-<text x="300" y="180" font-family="Noto Sans" font-size="10.9" fill="#5c6779">co-citation neighbourhood normalized citations</text>
-<circle cx="28" cy="200" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="204" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">article_citation_rate</text>
-<text x="300" y="204" font-family="Noto Sans" font-size="10.9" fill="#5c6779">annualized citation rate</text>
-<circle cx="28" cy="224" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="228" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">field_citation_rate</text>
-<text x="300" y="228" font-family="Noto Sans" font-size="10.9" fill="#5c6779">two-hop venue-based field citation rate</text>
-<circle cx="28" cy="248" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="252" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">relative_citation_ratio</text>
-<text x="300" y="252" font-family="Noto Sans" font-size="10.9" fill="#5c6779">expected rate and RCR</text>
-<circle cx="28" cy="272" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="276" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">compute_rcr_from_fcr</text>
-<text x="300" y="276" font-family="Noto Sans" font-size="10.9" fill="#5c6779">end-to-end ACR, ECR, RCR pipeline</text>
+<g transform="translate(1064.0,394.0)">
+<rect width="472.0" height="218" rx="18" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+<path d="M18 0 H454.0 A18 18 0 0 1 472.0 18 V54 H0 V18 A18 18 0 0 1 18 0 Z" fill="#EEF2FF"/>
+<line x1="0" y1="54" x2="472.0" y2="54" stroke="#E2E8F0" stroke-width="1"/>
+<circle cx="28" cy="27" r="6.5" fill="#3730A3" opacity="0.22"/>
+<circle cx="28" cy="27" r="3.4" fill="#3730A3"/>
+<text x="46" y="33" font-family="Noto Sans" font-size="19.5" font-weight="700" fill="#0F172A">Bibliometric Networks</text>
+<circle cx="28" cy="84.5" r="3.2" fill="#3730A3" opacity="0.85"/>
+<text x="46" y="90" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Citation &amp; Co-authorship</text>
+<circle cx="28" cy="119.5" r="3.2" fill="#3730A3" opacity="0.85"/>
+<text x="46" y="125" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Co-citation &amp; Coupling</text>
+<circle cx="28" cy="154.5" r="3.2" fill="#3730A3" opacity="0.85"/>
+<text x="46" y="160" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">PageRank &amp; Louvain</text>
+<circle cx="28" cy="189.5" r="3.2" fill="#3730A3" opacity="0.85"/>
+<text x="46" y="195" font-family="Noto Sans" font-size="17" font-weight="500" fill="#1E293B">Backbone &amp; Structural Holes</text>
 </g>
-<g transform="translate(64,964)">
-<rect width="605.3333333333334" height="190" rx="16" fill="#ffffff" stroke="#e4e8f0" stroke-width="1.2"/>
-<rect x="0" y="0" width="5" height="190" rx="2.5" fill="#7c5cd6"/>
-<circle cx="30" cy="28" r="7" fill="#7c5cd6" opacity="0.18"/>
-<circle cx="30" cy="28" r="3.2" fill="#7c5cd6"/>
-<text x="48" y="33" font-family="Noto Sans" font-size="17" font-weight="700" fill="#172033">Interdisciplinarity</text>
-<circle cx="28" cy="56" r="2.6" fill="#7c5cd6"/>
-<text x="40" y="60" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">field_diversity</text>
-<text x="300" y="60" font-family="Noto Sans" font-size="10.9" fill="#5c6779">Shannon, Simpson, effective fields, cross-field share</text>
-<circle cx="28" cy="80" r="2.6" fill="#7c5cd6"/>
-<text x="40" y="84" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">rao_stirling_interdisciplinarity</text>
-<text x="300" y="84" font-family="Noto Sans" font-size="10.9" fill="#5c6779">distance-weighted Rao-Stirling index</text>
-<circle cx="28" cy="104" r="2.6" fill="#7c5cd6"/>
-<text x="40" y="108" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">field_citation_share</text>
-<text x="300" y="108" font-family="Noto Sans" font-size="10.9" fill="#5c6779">field-to-field citation flow shares</text>
-<circle cx="28" cy="128" r="2.6" fill="#7c5cd6"/>
-<text x="40" y="132" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">field_citation_strength</text>
-<text x="300" y="132" font-family="Noto Sans" font-size="10.9" fill="#5c6779">baseline-adjusted linkage strength</text>
-<circle cx="28" cy="152" r="2.6" fill="#7c5cd6"/>
-<text x="40" y="156" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">field_citation_distance</text>
-<text x="300" y="156" font-family="Noto Sans" font-size="10.9" fill="#5c6779">cosine, Euclidean, L1, L2 field distance</text>
-</g>
-<g transform="translate(64,1178)">
-<rect width="605.3333333333334" height="142" rx="16" fill="#ffffff" stroke="#e4e8f0" stroke-width="1.2"/>
-<rect x="0" y="0" width="5" height="142" rx="2.5" fill="#b4560f"/>
-<circle cx="30" cy="28" r="7" fill="#b4560f" opacity="0.18"/>
-<circle cx="30" cy="28" r="3.2" fill="#b4560f"/>
-<text x="48" y="33" font-family="Noto Sans" font-size="17" font-weight="700" fill="#172033">Novelty and recombination</text>
-<circle cx="28" cy="56" r="2.6" fill="#b4560f"/>
-<text x="40" y="60" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">novelty_conventionality</text>
-<text x="300" y="60" font-family="Noto Sans" font-size="10.9" fill="#5c6779">reference-pair z-scores, tail novelty</text>
-<circle cx="28" cy="80" r="2.6" fill="#b4560f"/>
-<text x="40" y="84" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">analytical_commonness</text>
-<text x="300" y="84" font-family="Noto Sans" font-size="10.9" fill="#5c6779">closed-form PMI commonness and novelty</text>
-<circle cx="28" cy="104" r="2.6" fill="#b4560f"/>
-<text x="40" y="108" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">recombination_novelty</text>
-<text x="300" y="108" font-family="Noto Sans" font-size="10.9" fill="#5c6779">first-time pairs, new-combination share</text>
-</g>
-<g transform="translate(697.3333333333334,392)">
-<rect width="605.3333333333334" height="286" rx="16" fill="#ffffff" stroke="#e4e8f0" stroke-width="1.2"/>
-<rect x="0" y="0" width="5" height="286" rx="2.5" fill="#b03060"/>
-<circle cx="30" cy="28" r="7" fill="#b03060" opacity="0.18"/>
-<circle cx="30" cy="28" r="3.2" fill="#b03060"/>
-<text x="48" y="33" font-family="Noto Sans" font-size="17" font-weight="700" fill="#172033">Author impact and output</text>
-<circle cx="28" cy="56" r="2.6" fill="#b03060"/>
-<text x="40" y="60" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">author_productivity</text>
-<text x="300" y="60" font-family="Noto Sans" font-size="10.9" fill="#5c6779">distinct papers per author</text>
-<circle cx="28" cy="80" r="2.6" fill="#b03060"/>
-<text x="40" y="84" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">author_yearly_productivity</text>
-<text x="300" y="84" font-family="Noto Sans" font-size="10.9" fill="#5c6779">papers per author and year</text>
-<circle cx="28" cy="104" r="2.6" fill="#b03060"/>
-<text x="40" y="108" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">author_career_span</text>
-<text x="300" y="108" font-family="Noto Sans" font-size="10.9" fill="#5c6779">first year, last year, career length</text>
-<circle cx="28" cy="128" r="2.6" fill="#b03060"/>
-<text x="40" y="132" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">author_top_field</text>
-<text x="300" y="132" font-family="Noto Sans" font-size="10.9" fill="#5c6779">primary field, optional fractional weighting</text>
-<circle cx="28" cy="152" r="2.6" fill="#b03060"/>
-<text x="40" y="156" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">h_index</text>
-<text x="300" y="156" font-family="Noto Sans" font-size="10.9" fill="#5c6779">Hirsch h-index</text>
-<circle cx="28" cy="176" r="2.6" fill="#b03060"/>
-<text x="40" y="180" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">g_index</text>
-<text x="300" y="180" font-family="Noto Sans" font-size="10.9" fill="#5c6779">Egghe g-index</text>
-<circle cx="28" cy="200" r="2.6" fill="#b03060"/>
-<text x="40" y="204" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">c_index</text>
-<text x="300" y="204" font-family="Noto Sans" font-size="10.9" fill="#5c6779">maximum single-paper citations</text>
-<circle cx="28" cy="224" r="2.6" fill="#b03060"/>
-<text x="40" y="228" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">p_index</text>
-<text x="300" y="228" font-family="Noto Sans" font-size="10.9" fill="#5c6779">number of cited papers</text>
-<circle cx="28" cy="248" r="2.6" fill="#b03060"/>
-<text x="40" y="252" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">q_factor</text>
-<text x="300" y="252" font-family="Noto Sans" font-size="10.9" fill="#5c6779">log-citation ability parameter</text>
-</g>
-<g transform="translate(697.3333333333334,702)">
-<rect width="605.3333333333334" height="214" rx="16" fill="#ffffff" stroke="#e4e8f0" stroke-width="1.2"/>
-<rect x="0" y="0" width="5" height="214" rx="2.5" fill="#2f7d4f"/>
-<circle cx="30" cy="28" r="7" fill="#2f7d4f" opacity="0.18"/>
-<circle cx="30" cy="28" r="3.2" fill="#2f7d4f"/>
-<text x="48" y="33" font-family="Noto Sans" font-size="17" font-weight="700" fill="#172033">Career dynamics</text>
-<circle cx="28" cy="56" r="2.6" fill="#2f7d4f"/>
-<text x="40" y="60" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">career_hit_timing</text>
-<text x="300" y="60" font-family="Noto Sans" font-size="10.9" fill="#5c6779">position and year of the top hit, burstiness</text>
-<circle cx="28" cy="80" r="2.6" fill="#2f7d4f"/>
-<text x="40" y="84" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">career_hit_events</text>
-<text x="300" y="84" font-family="Noto Sans" font-size="10.9" fill="#5c6779">per-hit index, timing, gaps between hits</text>
-<circle cx="28" cy="104" r="2.6" fill="#2f7d4f"/>
-<text x="40" y="108" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">career_hotstreak</text>
-<text x="300" y="108" font-family="Noto Sans" font-size="10.9" fill="#5c6779">hot-streak intervals by dynamic programming</text>
-<circle cx="28" cy="128" r="2.6" fill="#2f7d4f"/>
-<text x="40" y="132" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">yearly_productivity_trajectory</text>
-<text x="300" y="132" font-family="Noto Sans" font-size="10.9" fill="#5c6779">two-segment piecewise productivity fit</text>
-<circle cx="28" cy="152" r="2.6" fill="#2f7d4f"/>
-<text x="40" y="156" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">pivot_score</text>
-<text x="300" y="156" font-family="Noto Sans" font-size="10.9" fill="#5c6779">cosine or Jaccard research-shift score</text>
-<circle cx="28" cy="176" r="2.6" fill="#2f7d4f"/>
-<text x="40" y="180" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">career_cociting_network_topics</text>
-<text x="300" y="180" font-family="Noto Sans" font-size="10.9" fill="#5c6779">topic communities and switch z-scores</text>
-</g>
-<g transform="translate(697.3333333333334,940)">
-<rect width="605.3333333333334" height="214" rx="16" fill="#ffffff" stroke="#e4e8f0" stroke-width="1.2"/>
-<rect x="0" y="0" width="5" height="214" rx="2.5" fill="#c47a12"/>
-<circle cx="30" cy="28" r="7" fill="#c47a12" opacity="0.18"/>
-<circle cx="30" cy="28" r="3.2" fill="#c47a12"/>
-<text x="48" y="33" font-family="Noto Sans" font-size="17" font-weight="700" fill="#172033">Team and geography</text>
-<circle cx="28" cy="56" r="2.6" fill="#c47a12"/>
-<text x="40" y="60" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">team_freshness</text>
-<text x="300" y="60" font-family="Noto Sans" font-size="10.9" fill="#5c6779">new members and prior collaboration ties</text>
-<circle cx="28" cy="80" r="2.6" fill="#c47a12"/>
-<text x="40" y="84" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">team_career_age</text>
-<text x="300" y="84" font-family="Noto Sans" font-size="10.9" fill="#5c6779">experience composition of the team</text>
-<circle cx="28" cy="104" r="2.6" fill="#c47a12"/>
-<text x="40" y="108" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">collaboration_scope</text>
-<text x="300" y="108" font-family="Noto Sans" font-size="10.9" fill="#5c6779">domestic and international collaboration</text>
-<circle cx="28" cy="128" r="2.6" fill="#c47a12"/>
-<text x="40" y="132" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">geo_dispersion</text>
-<text x="300" y="132" font-family="Noto Sans" font-size="10.9" fill="#5c6779">Haversine dispersion of affiliations</text>
-<circle cx="28" cy="152" r="2.6" fill="#c47a12"/>
-<text x="40" y="156" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">chaperone_status</text>
-<text x="300" y="156" font-family="Noto Sans" font-size="10.9" fill="#5c6779">senior-author chaperone indicator</text>
-<circle cx="28" cy="176" r="2.6" fill="#c47a12"/>
-<text x="40" y="180" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">chaperone_venue_index</text>
-<text x="300" y="180" font-family="Noto Sans" font-size="10.9" fill="#5c6779">venue-level chaperone index</text>
-</g>
-<g transform="translate(697.3333333333334,1178)">
-<rect width="605.3333333333334" height="166" rx="16" fill="#ffffff" stroke="#e4e8f0" stroke-width="1.2"/>
-<rect x="0" y="0" width="5" height="166" rx="2.5" fill="#6b4fbb"/>
-<circle cx="30" cy="28" r="7" fill="#6b4fbb" opacity="0.18"/>
-<circle cx="30" cy="28" r="3.2" fill="#6b4fbb"/>
-<text x="48" y="33" font-family="Noto Sans" font-size="17" font-weight="700" fill="#172033">Semantic embeddings</text>
-<circle cx="28" cy="56" r="2.6" fill="#6b4fbb"/>
-<text x="40" y="60" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">embedding_novelty</text>
-<text x="300" y="60" font-family="Noto Sans" font-size="10.9" fill="#5c6779">distance from the prior corpus</text>
-<circle cx="28" cy="80" r="2.6" fill="#6b4fbb"/>
-<text x="40" y="84" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">semantic_reference_distance</text>
-<text x="300" y="84" font-family="Noto Sans" font-size="10.9" fill="#5c6779">vector spread over references</text>
-<circle cx="28" cy="104" r="2.6" fill="#6b4fbb"/>
-<text x="40" y="108" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">semantic_disruption</text>
-<text x="300" y="108" font-family="Noto Sans" font-size="10.9" fill="#5c6779">citing versus cited semantic shift</text>
-<circle cx="28" cy="128" r="2.6" fill="#6b4fbb"/>
-<text x="40" y="132" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">semantic_career_pivot</text>
-<text x="300" y="132" font-family="Noto Sans" font-size="10.9" fill="#5c6779">semantic trajectory shift</text>
-</g>
-<g transform="translate(1330.6666666666667,392)">
-<rect width="605.3333333333334" height="238" rx="16" fill="#ffffff" stroke="#e4e8f0" stroke-width="1.2"/>
-<rect x="0" y="0" width="5" height="238" rx="2.5" fill="#a63d4e"/>
-<circle cx="30" cy="28" r="7" fill="#a63d4e" opacity="0.18"/>
-<circle cx="30" cy="28" r="3.2" fill="#a63d4e"/>
-<text x="48" y="33" font-family="Noto Sans" font-size="17" font-weight="700" fill="#172033">Credit and venues</text>
-<circle cx="28" cy="56" r="2.6" fill="#a63d4e"/>
-<text x="40" y="60" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">credit_share</text>
-<text x="300" y="60" font-family="Noto Sans" font-size="10.9" fill="#5c6779">co-author credit allocation</text>
-<circle cx="28" cy="80" r="2.6" fill="#a63d4e"/>
-<text x="40" y="84" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">credit_share_temporal</text>
-<text x="300" y="84" font-family="Noto Sans" font-size="10.9" fill="#5c6779">credit trajectories over time</text>
-<circle cx="28" cy="104" r="2.6" fill="#a63d4e"/>
-<text x="40" y="108" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">diffusion_of_scientific_credit</text>
-<text x="300" y="108" font-family="Noto Sans" font-size="10.9" fill="#5c6779">PageRank credit on the author graph</text>
-<circle cx="28" cy="128" r="2.6" fill="#a63d4e"/>
-<text x="40" y="132" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">journal_productivity</text>
-<text x="300" y="132" font-family="Noto Sans" font-size="10.9" fill="#5c6779">distinct papers per venue</text>
-<circle cx="28" cy="152" r="2.6" fill="#a63d4e"/>
-<text x="40" y="156" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">journal_yearly_productivity</text>
-<text x="300" y="156" font-family="Noto Sans" font-size="10.9" fill="#5c6779">papers per venue and year</text>
-<circle cx="28" cy="176" r="2.6" fill="#a63d4e"/>
-<text x="40" y="180" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">journal_h_index</text>
-<text x="300" y="180" font-family="Noto Sans" font-size="10.9" fill="#5c6779">venue h-index</text>
-<circle cx="28" cy="200" r="2.6" fill="#a63d4e"/>
-<text x="40" y="204" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">journal_impact_factor</text>
-<text x="300" y="204" font-family="Noto Sans" font-size="10.9" fill="#5c6779">rolling-window impact factor</text>
-</g>
-<g transform="translate(1330.6666666666667,654)">
-<rect width="605.3333333333334" height="214" rx="16" fill="#ffffff" stroke="#e4e8f0" stroke-width="1.2"/>
-<rect x="0" y="0" width="5" height="214" rx="2.5" fill="#2563eb"/>
-<circle cx="30" cy="28" r="7" fill="#2563eb" opacity="0.18"/>
-<circle cx="30" cy="28" r="3.2" fill="#2563eb"/>
-<text x="48" y="33" font-family="Noto Sans" font-size="17" font-weight="700" fill="#172033">Network construction</text>
-<circle cx="28" cy="56" r="2.6" fill="#2563eb"/>
-<text x="40" y="60" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">citation_network</text>
-<text x="300" y="60" font-family="Noto Sans" font-size="10.9" fill="#5c6779">directed paper citation graph</text>
-<circle cx="28" cy="80" r="2.6" fill="#2563eb"/>
-<text x="40" y="84" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">coauthorship_network</text>
-<text x="300" y="84" font-family="Noto Sans" font-size="10.9" fill="#5c6779">full and fractional co-authorship</text>
-<circle cx="28" cy="104" r="2.6" fill="#2563eb"/>
-<text x="40" y="108" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">cocitation_network</text>
-<text x="300" y="108" font-family="Noto Sans" font-size="10.9" fill="#5c6779">shared citing links</text>
-<circle cx="28" cy="128" r="2.6" fill="#2563eb"/>
-<text x="40" y="132" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">cociting_network</text>
-<text x="300" y="132" font-family="Noto Sans" font-size="10.9" fill="#5c6779">papers sharing references</text>
-<circle cx="28" cy="152" r="2.6" fill="#2563eb"/>
-<text x="40" y="156" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">project_bipartite</text>
-<text x="300" y="156" font-family="Noto Sans" font-size="10.9" fill="#5c6779">weighted bipartite projection</text>
-<circle cx="28" cy="176" r="2.6" fill="#2563eb"/>
-<text x="40" y="180" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">trajectory_network</text>
-<text x="300" y="180" font-family="Noto Sans" font-size="10.9" fill="#5c6779">mobility and venue flow graph</text>
-</g>
-<g transform="translate(1330.6666666666667,892)">
-<rect width="605.3333333333334" height="334" rx="16" fill="#ffffff" stroke="#e4e8f0" stroke-width="1.2"/>
-<rect x="0" y="0" width="5" height="334" rx="2.5" fill="#0f8b8d"/>
-<circle cx="30" cy="28" r="7" fill="#0f8b8d" opacity="0.18"/>
-<circle cx="30" cy="28" r="3.2" fill="#0f8b8d"/>
-<text x="48" y="33" font-family="Noto Sans" font-size="17" font-weight="700" fill="#172033">Network analysis</text>
-<circle cx="28" cy="56" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="60" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">sparse_pagerank</text>
-<text x="300" y="60" font-family="Noto Sans" font-size="10.9" fill="#5c6779">directed citation prestige</text>
-<circle cx="28" cy="80" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="84" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">sparse_eigenvector_centrality</text>
-<text x="300" y="84" font-family="Noto Sans" font-size="10.9" fill="#5c6779">weighted influence</text>
-<circle cx="28" cy="104" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="108" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">structural_holes</text>
-<text x="300" y="108" font-family="Noto Sans" font-size="10.9" fill="#5c6779">constraint and hierarchy</text>
-<circle cx="28" cy="128" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="132" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">louvain_communities</text>
-<text x="300" y="132" font-family="Noto Sans" font-size="10.9" fill="#5c6779">modularity communities</text>
-<circle cx="28" cy="152" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="156" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">k_core_decomposition</text>
-<text x="300" y="156" font-family="Noto Sans" font-size="10.9" fill="#5c6779">cohesive core shells</text>
-<circle cx="28" cy="176" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="180" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">clustering_coefficient</text>
-<text x="300" y="180" font-family="Noto Sans" font-size="10.9" fill="#5c6779">local and global transitivity</text>
-<circle cx="28" cy="200" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="204" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">connected_components</text>
-<text x="300" y="204" font-family="Noto Sans" font-size="10.9" fill="#5c6779">component labelling</text>
-<circle cx="28" cy="224" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="228" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">largest_connected_component</text>
-<text x="300" y="228" font-family="Noto Sans" font-size="10.9" fill="#5c6779">giant subgraph</text>
-<circle cx="28" cy="248" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="252" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">extract_multiscale_backbone</text>
-<text x="300" y="252" font-family="Noto Sans" font-size="10.9" fill="#5c6779">disparity-filter backbone</text>
-<circle cx="28" cy="272" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="276" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">schubert_glanzel_normalization</text>
-<text x="300" y="276" font-family="Noto Sans" font-size="10.9" fill="#5c6779">tie-strength normalization</text>
-<circle cx="28" cy="296" r="2.6" fill="#0f8b8d"/>
-<text x="40" y="300" font-family="Noto Sans Mono" font-size="11.2" fill="#172033">threshold_network</text>
-<text x="300" y="300" font-family="Noto Sans" font-size="10.9" fill="#5c6779">edge-weight pruning</text>
-</g>
-<text x="64" y="1400" font-family="Noto Sans" font-size="12" fill="#5c6779">56 metric functions · 17 network functions · Python 3.11+ · Rust and Arrow core · MIT licensed</text>
-<text x="1936" y="1400" text-anchor="end" font-family="Noto Sans" font-size="12" fill="#5c6779">github.com/xiyanzhou/scisci</text>
+<path d="M800 620 L800 650 M792 642 L800 651 L808 642" stroke="#94A3B8" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="390.0" y="658" width="820" height="58" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.6"/>
+<text x="418.0" y="692" font-family="Noto Sans" font-size="14" font-weight="700" letter-spacing="1.4" fill="#64748B">OUTPUTS</text>
+<line x1="538.0" y1="674" x2="538.0" y2="700" stroke="#E2E8F0" stroke-width="1.5"/>
+<rect x="562.0" y="669" width="145.5" height="36" rx="10" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/>
+<text x="634.8" y="692" text-anchor="middle" font-family="Noto Sans" font-size="16" font-weight="600" fill="#0F172A">DataFrame</text>
+<rect x="721.5" y="669" width="145.5" height="36" rx="10" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/>
+<text x="794.2" y="692" text-anchor="middle" font-family="Noto Sans" font-size="16" font-weight="600" fill="#0F172A">Parquet</text>
+<rect x="881.0" y="669" width="145.5" height="36" rx="10" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/>
+<text x="953.8" y="692" text-anchor="middle" font-family="Noto Sans" font-size="16" font-weight="600" fill="#0F172A">CSV</text>
+<rect x="1040.5" y="669" width="145.5" height="36" rx="10" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/>
+<text x="1113.2" y="692" text-anchor="middle" font-family="Noto Sans" font-size="16" font-weight="600" fill="#0F172A">TSV</text>
 </svg>

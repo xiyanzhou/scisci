@@ -1,12 +1,4 @@
-"""Direct tabular file/DataFrame I/O and lightweight text normalization for `scisci`.
-
-The tabular helpers let every metric and network function work purely in terms of files:
-:func:`scan_table` resolves a path, glob, directory, list of paths, Polars frame,
-PyArrow table/dataset, or pandas / Arrow C stream / DataFrame-interchange table to a
-``polars.LazyFrame``; :func:`read_table` collects it; :func:`write_table` writes a table
-with the format chosen by suffix; and :func:`finalize_output` implements the shared
-``output=`` behaviour of the public API.
-"""
+"""Tabular file I/O and text normalization utilities for ``scisci``."""
 
 from __future__ import annotations
 

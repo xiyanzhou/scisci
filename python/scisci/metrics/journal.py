@@ -1,8 +1,9 @@
 """Venue productivity, h-index, Journal Impact Factor (JIF), and RCR metrics.
 
-Combines pure-Polars streaming implementations (``journal_productivity``,
-``journal_yearly_productivity``, ``journal_impact_factor``, ``compute_rcr_from_fcr``)
-with the zero-copy Rust-backed ``journal_h_index`` kernel.
+Table inputs accept file paths (``.parquet``, ``.csv``, ``.tsv``, ``.ipc``,
+``.ndjson``, or globs), Polars ``DataFrame``/``LazyFrame``, or ``pyarrow.Table``,
+with explicit ``*_col`` column names. Pass ``output=`` to any function to write
+its result to disk (format inferred from suffix).
 """
 
 from __future__ import annotations
@@ -40,17 +41,6 @@ def journal_productivity(
     """Compute total distinct publication count per venue (``source_id``).
 
     Accepts either ``paper_sources`` or a ``papers`` table containing ``source_col``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     src_lf = _to_lazy(paper_sources)
     _require_columns(src_lf, [source_col, paper_col], table_name="paper_sources")
@@ -74,17 +64,6 @@ def journal_yearly_productivity(
     output: OutputPath | None = None,
 ) -> Frame:
     """Compute distinct publication count per ``(source_id, year)``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     p_lf = _to_lazy(papers)
 
@@ -149,20 +128,9 @@ def journal_impact_factor(
     - When ``include_publication_year=True``:
       uses inclusive window ``[Y - window, Y]`` (lags ``0 .. window``).
 
-    Handles missing publication years via exact lag projection without gap bugs or
-    dense year-grid materialization. Returns ``(source_id, year, impact_factor,
+    Handles missing publication years by shifting yearly counts across the lag window
+    without building a dense year grid. Returns ``(source_id, year, impact_factor,
     citations, publications)``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if window < 1:
         raise ValueError(f"window must be >= 1, got {window}")
@@ -409,32 +377,21 @@ def compute_rcr_from_fcr(
     Implements stages 1 and 4 of the NIH iCite Relative Citation Ratio pipeline purely in
     Polars streaming expressions:
 
-    1. **Article Citation Rate (ACR)**: ``ACR(p) = C(p) / (Y_cur - y_p)`` for papers with
+    1. Article Citation Rate (ACR): ``ACR(p) = C(p) / (Y_cur - y_p)`` for papers with
        ``Y_cur - y_p >= min_age_years`` (otherwise ``null``).
-    2. **Expected Citation Rate (ECR)** per publication year ``y`` fitted on the benchmark
+    2. Expected Citation Rate (ECR) per publication year ``y`` fitted on the benchmark
        cohort ``B_y`` (default: all corpus papers with valid ACR & FCR):
        ``ECR_0(p) = alpha_y + beta_y * FCR(p)`` using ``"binned_median_ols"`` (Hutchins
        2016 Methods default), ``"ols"``, or ``"quantile_median"`` (resistant 2-half median
        regression). Falls back to ``ECR_y = median_{B_y}(ACR)`` when ``|B_y| < 2`` or
        ``Var(FCR) == 0``.
-    3. **Post-fit median calibration** (when ``calibrate_median=True``): multiplies
+    3. Post-fit median calibration (when ``calibrate_median=True``): multiplies
        ``ECR_0`` by ``s_y = median_{B_y}(ACR / ECR_0)`` so the benchmark cohort median
-       RCR equals ``1.0`` exactly.
-    4. **Relative Citation Ratio (RCR)**: ``RCR(p) = ACR(p) / ECR(p)`` (``null`` when
+       RCR equals ``1.0``.
+    4. Relative Citation Ratio (RCR): ``RCR(p) = ACR(p) / ECR(p)`` (``null`` when
        ``ECR(p) <= 0`` or ``ACR`` / ``FCR`` is missing).
 
     Returns ``(paper_id, year, acr, fcr, ecr, rcr)``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if min_age_years < 1:
         raise ValueError(f"min_age_years must be >= 1, got {min_age_years}")
@@ -717,17 +674,6 @@ def journal_h_index(
     mapping table joined lazily on ``paper_col``.
 
     Returns columns ``[source_id, h_index]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     p_lf = _to_lazy(papers)

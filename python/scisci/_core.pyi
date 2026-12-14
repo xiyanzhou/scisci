@@ -253,7 +253,7 @@ def k_core_decomposition(
     *,
     node_ids: Any | None = None,
 ) -> tuple[Any, KCoreMeta]:
-    """Compute Batagelj & Zaveršnik (2003) exact $O(V + E)$ k-core decomposition.
+    """Compute Batagelj & Zaveršnik (2003) O(V + E) k-core decomposition.
 
     Returns ``(table[node_id, core_number], {"max_core": int})``.
     """

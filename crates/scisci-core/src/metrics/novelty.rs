@@ -1,21 +1,21 @@
 //! Novelty and conventionality metrics:
 //! - [`novelty_conventionality`] (Uzzi, Mukherjee, Stringer & Jones 2013, *Science*): sparse
 //!   co-occurrence and stratified null-ensemble z-scores.
-//! - [`analytical_commonness`] (Lee, Walsh & Wang 2015, *Research Policy* 44:684–697): exact
-//!   $O(1)$-per-pair analytical PMI commonness and log-novelty with zero MCMC overhead.
-//! - [`recombination_novelty`] (Wang, Veugelers & Stephan 2017, *Research Policy* 46:1416–1436;
+//! - [`analytical_commonness`] (Lee, Walsh & Wang 2015, *Research Policy* 44:684-697): exact
+//!   $O(1)$-per-pair analytical PMI commonness and log-novelty without MCMC sampling.
+//! - [`recombination_novelty`] (Wang, Veugelers & Stephan 2017, *Research Policy* 46:1416-1436;
 //!   Lin, Evans & Wu 2022, *PNAS*/*JOI*): first-time combination share and difficulty-weighted
 //!   cosine recombination novelty from sparse historical co-occurrence vectors.
 //!
-//! Key algorithmic properties:
-//! - **Sparse upper-triangular co-occurrence maps** keyed by `(min(i, j) << 32) | max(i, j)` only
-//!   for observed item pairs, cutting memory from $O(J^2)$ to $O(\text{nnz}(O_y))$.
-//! - **Exact diagonal multiplicity formula** $O_{ii} = \sum_p \binom{m_{p,i}}{2}$ matching
+//! Implementation details:
+//! - Sparse upper-triangular co-occurrence maps keyed by `(min(i, j) << 32) | max(i, j)` only
+//!   for observed item pairs, using $O(\text{nnz}(O_y))$ memory instead of $O(J^2)$.
+//! - Diagonal multiplicity formula $O_{ii} = \sum_p \binom{m_{p,i}}{2}$ matching
 //!   $\binom{r_p}{2}$ reference combinations per paper.
-//! - **Stratified random permutation** of `cited_journal` within each `cited_year` stratum using
-//!   an inline deterministic SplitMix64 + Xoshiro256++ PRNG (zero external RNG dependencies).
-//! - **Online Welford mean/variance** with strict $\sigma_{ij} = 0$ guards and **weighted
-//!   linear-interpolation quantiles** avoiding expanding $\binom{r_p}{2}$ reference pairs.
+//! - Stratified random permutation of `cited_journal` within each `cited_year` stratum using
+//!   an inline deterministic SplitMix64 + Xoshiro256++ PRNG (no external RNG dependencies).
+//! - Online Welford mean/variance with $\sigma_{ij} = 0$ guards and weighted
+//!   linear-interpolation quantiles without expanding $\binom{r_p}{2}$ reference pairs.
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1611,8 +1611,8 @@ mod tests {
     #[test]
     fn test_observed_cooccurrence_diagonal_binom_fix() {
         // Paper 0 cites journal 1 three times and journal 2 twice -> total refs = 5 -> C(5,2) = 10 pairs:
-        // (1,1): C(3,2) = 3 (NOT 3^2 = 9 as in pyscisci B@B.T bug!)
-        // (2,2): C(2,2) = 1 (NOT 2^2 = 4!)
+        // (1,1): C(3,2) = 3 (not 3^2 = 9)
+        // (2,2): C(2,2) = 1 (not 2^2 = 4)
         // (1,2): 3 * 2 = 6
         // Total = 3 + 1 + 6 = 10 = C(5, 2).
         let offsets = [0_usize, 5];

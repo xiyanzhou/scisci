@@ -1,14 +1,14 @@
 # Networks
 
-A citation table and an authorship table already describe a graph; the builders just make the edges explicit. Most builders emit a tidy edge list with `source`, `target`, and `weight` (plus `year` when you ask for temporal slices), and the analyzers read those names by default, so the output drops into any analyzer without a rename. `citation_network` is the exception: it keeps your own citing and cited column names.
+`scisci.networks` builds bibliometric networks from citation, authorship, and mobility tables and computes network indicators on them. Network builders return an edge table (`source`, `target`, `weight`, plus `year` when sliced by year), which can be passed straight into any analyzer. `citation_network` keeps your citing and cited column names, and analyzers also recognize `citing_paper_id` and `cited_paper_id` automatically.
 
-## How a call looks
+## Basic usage
 
 ```python
 import scisci
 
 scisci.networks.coauthorship_network(
-    "data/paper_authors.parquet",
+    "data/paper_authors.csv",
     author_col="researcher_id",
     paper_col="work_id",
     weighting="newman",
@@ -16,64 +16,69 @@ scisci.networks.coauthorship_network(
 )
 ```
 
-Table arguments take the same inputs as the metrics: a path, a glob, a directory, a list of paths, a `pl.DataFrame`, a `pl.LazyFrame`, a `pyarrow.Table`, a `pyarrow.dataset.Dataset`, or a pandas table. `output=` writes the result and returns it, with the format taken from the suffix.
+All table arguments accept file paths (`.csv`, `.tsv`, `.parquet`, `.ipc`, `.ndjson`, globs, or folders) as well as Polars, pandas, or PyArrow tables. Pass `output=` with a file path to save the result to disk while also returning it.
 
-## Building the graph
+## Building networks
 
-| Function | What it computes | Key outputs | Tables you need |
+| Function | What it builds | Output columns | Tables needed |
 | :--- | :--- | :--- | :--- |
-| `citation_network` | Directed citing-to-cited edges, with self-loops and author self-citations dropped on request. | your citing and cited columns, plus `year` when sliced | `paper_refs`, plus `papers` for slicing and `paper_authors` for self-citation removal |
-| `coauthorship_network` | Author pairs weighted by shared papers. `weighting="count"` counts papers, `"newman"` weights each paper by `1/(k-1)`, `"inverse_degree"` by `1/k`. | `source`, `target`, `weight`, plus `year` | `paper_authors`, plus `papers` for slicing |
-| `cocitation_network` | Links pairs of cited papers that appear in the same reference list; the weight is how many papers cite both. | `source`, `target`, `weight`, plus `year` | `paper_refs`, plus `papers` |
-| `cociting_network` | Links pairs of citing papers that share references (bibliographic coupling). | `source`, `target`, `weight`, plus `year` | `paper_refs`, plus `papers` |
-| `project_bipartite` | One-mode projection of any two-column table. `mode="rows"` projects across rows, `"cols"` across columns, and `"coauthorship"`, `"cocitation"`, `"cociting"` apply the matching projection. | `source`, `target`, `weight`, plus `year` | any edge table, plus a `years` table for slicing |
-| `trajectory_network` | Directed transitions between states in time order: an author moving between institutions, a paper changing topic. | `entity_col`, `state_col`, `next_state`, `next_time`; with `aggregate=True`, `source`, `target`, `weight` | ordered entity-time-state events |
+| `citation_network` | Directed citing-to-cited paper graph, with optional self-loop and author self-citation removal. | `citing_col`, `cited_col` (plus `year_col` when temporal) | `paper_refs`, optional `papers` and `paper_authors` |
+| `coauthorship_network` | Weighted author collaboration graph (`"count"`, `"newman"` / `"newman_fractional"` for `1/(k-1)`, or `"inverse_degree"` for `1/k`). | `source`, `target`, `weight` (plus `year_col` when temporal) | `paper_authors`, optional `papers` |
+| `cocitation_network` | Weighted co-citation graph linking cited papers that appear together in reference lists. | `source`, `target`, `weight` (plus `year_col` when temporal) | `paper_refs`, optional `papers` |
+| `cociting_network` | Weighted bibliographic coupling graph linking citing papers that share references. | `source`, `target`, `weight` (plus `year_col` when temporal) | `paper_refs`, optional `papers` |
+| `project_bipartite` | One-mode weighted projection of any two-column table (`mode="rows"`, `"cols"`, `"coauthorship"`, `"cocitation"`, or `"cociting"`). | `source`, `target`, `weight` (plus `year_col` when temporal) | any edge table, optional `years` |
+| `trajectory_network` | Directed transition graph from ordered entity-time-state records, such as author affiliation or topic mobility. | `entity_col`, `time_col`, `state_col`, `next_state`, `next_time` (or `source`, `target`, `weight` with `aggregate=True`) | entity-time-state table |
 
-Pass `papers` with `year_col` and set `temporal=True` on any builder to get one edge list per year. `focus_paper_ids` and `focus_author_ids` restrict the graph to a neighbourhood; `focus_constraint` decides whether the neighbourhood is the full edge set, an induced subgraph, or an ego network.
+Pass `papers` with `year_col` (or set `temporal=True` when the edge table already has a year column) to produce yearly network slices. `focus_paper_ids`, `focus_author_ids`, and `focus_ids` restrict a network to a focal set, with `focus_constraint` selecting the full graph, induced subset, bridge-connected nodes, ego network, or focal bridges.
 
-`trajectory_network` collapses consecutive identical states by default, so a stay of ten years in one place becomes a single node rather than ten self-transitions. Set `collapse_consecutive=False` to keep every observed state change.
+`trajectory_network` collapses consecutive identical states per entity by default, so staying at the same institution across consecutive years produces one state with no self-transitions. Set `collapse_consecutive=False` (and `allow_self_transitions=True` if needed) to keep every observed step.
 
-## Filtering and rescaling weights
+## Filtering and normalizing edge weights
 
-Raw projections are dense. These three functions thin them out or make weights comparable before you measure anything.
+These three functions prune edges or rescale weights on dense projected networks.
 
-| Function | What it computes | Key outputs | Tables you need |
+| Function | What it computes | Output columns | Inputs |
 | :--- | :--- | :--- | :--- |
-| `threshold_network` | Keeps edges with `weight > threshold`, or `>=` with `inclusive=True`. | `source`, `target`, `weight` | edge table |
-| `extract_multiscale_backbone` | Keeps edges that are statistically surprising given each node's other edge weights, using the disparity filter. | `source`, `target`, `weight` | edge table |
-| `schubert_glanzel_normalization` | Rescales weights against how often each endpoint appears, giving relative association strength. | `source`, `target`, `weight` | edge table |
+| `threshold_network` | Keeps edges with `weight > threshold`, or `>=` when `inclusive=True`. | `source_col`, `target_col`, `weight_col` | weighted edge table |
+| `extract_multiscale_backbone` | Disparity filter keeping edges whose local weight share is significant at level `alpha` (default `0.05`). | `source_col`, `target_col`, `weight_col` | weighted edge table |
+| `schubert_glanzel_normalization` | Relative association strength normalization $M_{ij} = A_{ij}(T - r_i) / (r_i c_j)$ from row sums $r_i$, column sums $c_j$, and total weight $T$. | `source_col`, `target_col`, `weight_col` | weighted edge table |
 
-`extract_multiscale_backbone` takes `alpha=0.05` by default; lower values keep fewer edges. For an undirected graph such as co-authorship, set `undirected=True`.
+Set `undirected=True` in `extract_multiscale_backbone` for symmetric networks such as co-authorship graphs so an edge is kept when it passes the disparity test from either endpoint.
 
 ## Centrality and brokerage
 
-| Function | What it computes | Key outputs | Tables you need |
+| Function | What it computes | Output columns | Inputs |
 | :--- | :--- | :--- | :--- |
-| `sparse_pagerank` | Random-walk importance over the directed graph. `personalization` biases the walk toward nodes you name; `return_meta=True` adds convergence details. | `node_id`, `score` | edge table, optional `nodes` |
-| `sparse_eigenvector_centrality` | Importance from the principal eigenvector of the adjacency matrix. `shift=True` adds the identity so acyclic graphs still converge. | `node_id`, `score` | edge table, optional `nodes` |
-| `structural_holes` | Burt's brokerage indicators per node: constraint, effective size, efficiency. | `node_id`, `constraint`, `effective_size`, `efficiency` | edge table, optional `nodes` |
+| `sparse_pagerank` | Directed PageRank with damping `alpha` (default `0.85`), optional `personalization` and `dangling` vectors. | `node_col`, `score` | edge table, optional `nodes` |
+| `sparse_eigenvector_centrality` | Principal left eigenvector centrality (`shift=True` iterates on `A + I` so bipartite and periodic graphs converge). | `node_col`, `score` | edge table, optional `nodes` |
+| `structural_holes` | Burt's brokerage indicators per node: network constraint, effective size, and efficiency (lower constraint and higher effective size reflect brokerage across disconnected neighbors). | `node_col`, `constraint`, `effective_size`, `efficiency` | edge table, optional `nodes` |
 
-`sparse_pagerank` returns `(df, meta)` when `return_meta=True`, where `meta` carries `converged` and `iterations`. Pass `personalization={"A": 1.0, "D": 3.0}` to rank nodes by proximity to a chosen set.
+`sparse_pagerank` and `sparse_eigenvector_centrality` accept `tol`, `max_iter`, and `return_meta=True` (returning `(df, {"converged": bool, "iterations": int})`).
 
-## Groups, cores, and connectivity
+## Communities, cores, and connectivity
 
-| Function | What it computes | Key outputs | Tables you need |
+| Function | What it computes | Output columns | Inputs |
 | :--- | :--- | :--- | :--- |
-| `louvain_communities` | Modularity communities found level by level. `resolution` trades fewer, larger communities against more, smaller ones; `seed` makes a run repeatable. | `node_id`, `community_id` | edge table, optional `nodes` |
-| `connected_components` | Component ID per node, weak or strong. | `node_id`, `component_id` | edge table, optional `nodes` |
-| `largest_connected_component` | Nodes of the biggest component, or its induced edges with `return_edges=True`. | `node_id`, or `source`, `target`, `weight` | edge table, optional `nodes` |
-| `k_core_decomposition` | Core number per node: the largest k for which the node survives k-core peeling. | `node_id`, `core_number` | edge table, optional `nodes` |
-| `clustering_coefficient` | Local clustering and triangle counts per node, plus global transitivity when you ask for metadata. | `node_id`, `local_clustering`, `triangles` | edge table, optional `nodes` |
+| `louvain_communities` | Multi-level Louvain modularity communities; `resolution` sets community granularity and `seed` makes runs repeatable. | `node_col`, `community_id` | edge table, optional `nodes` |
+| `connected_components` | Weakly (`mode="weak"`) or strongly (`mode="strong"`) connected component IDs. | `node_col`, `component_id` | edge table, optional `nodes` |
+| `largest_connected_component` | Nodes in the largest weak or strong component, or its induced edge table when `return_edges=True`. | `node_col` (or induced edge columns) | edge table, optional `nodes` |
+| `k_core_decomposition` | Node $k$-shell coreness: the largest $k$ for which a node remains in the maximal subgraph of minimum degree at least $k$. | `node_col`, `core_number` | edge table, optional `nodes` |
+| `clustering_coefficient` | Node local clustering coefficients and triangle counts, plus global transitivity in metadata. | `node_col`, `local_clustering`, `triangles` | edge table, optional `nodes` |
 
-Each of these accepts `return_meta=True` and returns `(frame, meta)`. For `louvain_communities` the metadata carries `num_communities`, `modularity`, and `levels`; for `connected_components` it carries `num_components`; for `clustering_coefficient` it adds `global_transitivity` and the average clustering coefficients.
+`louvain_communities`, `connected_components`, `k_core_decomposition`, and `clustering_coefficient` accept `return_meta=True` and return `(df, meta)`:
 
-## A pipeline on disk
+- `louvain_communities`: `num_communities`, `modularity`, `levels`
+- `connected_components`: `num_components`
+- `k_core_decomposition`: `max_core`
+- `clustering_coefficient`: `global_transitivity`, `average_clustering`, `average_clustering_deg_ge2`
+
+## Example workflow
 
 ```python
 import scisci
 
 scisci.networks.coauthorship_network(
-    "data/paper_authors.parquet",
+    "data/paper_authors.tsv",
     author_col="researcher_id",
     paper_col="work_id",
     weighting="newman",
@@ -87,14 +92,20 @@ scisci.networks.extract_multiscale_backbone(
     output="out/backbone.parquet",
 )
 
-ranks = scisci.networks.sparse_pagerank("out/backbone.parquet")
-groups = scisci.networks.louvain_communities("out/backbone.parquet", resolution=1.0, seed=42)
+ranks = scisci.networks.sparse_pagerank(
+    "out/backbone.parquet",
+    output="out/pagerank.csv",
+)
+groups = scisci.networks.louvain_communities(
+    "out/backbone.parquet",
+    resolution=1.0,
+    seed=42,
+    output="out/communities.csv",
+)
 ```
 
-No column names appear after the first call, because `source`, `target`, and `weight` are what the builder wrote.
+Because `coauthorship_network` writes `source`, `target`, and `weight`, the later calls need no column-name arguments.
 
-## Node lists and vector inputs
+## Isolated nodes and node vectors
 
-Analyzers rank the nodes that appear in the edges. When some nodes have no edges, pass them explicitly so they are not dropped: `nodes="data/all_authors.parquet"` also accepts a list, a `pl.Series`, or a frame. The same holds for `personalization` and `initialization`, which take a mapping, a two-column frame, or a file path.
-
-Solvers expose `tol` and `max_iter` when you need tighter or looser convergence, and `alpha` for PageRank damping.
+By default, analyzers return scores only for nodes that appear in the edge table. Pass `nodes="data/all_authors.parquet"` (or a list or table of IDs) to include isolated nodes with no edges. For `sparse_pagerank` and `sparse_eigenvector_centrality`, `personalization`, `initialization`, and `dangling` accept a dict, sequence, two-column table, or file path.

@@ -1,9 +1,9 @@
-"""General-purpose, immutable, lazy Polars :class:`Dataset` and :class:`TableSpec`.
+"""Immutable lazy Polars :class:`Dataset` and :class:`TableSpec`.
 
-`Dataset` is datasource-agnostic: pass any combination of Parquet, Arrow IPC/Feather,
-CSV, TSV, NDJSON files/globs/directories, :class:`polars.LazyFrame`,
-:class:`polars.DataFrame`, :class:`pyarrow.Table`, or :class:`pyarrow.dataset.Dataset`,
-with optional :class:`scisci.schema.ColumnMapping` projections.
+Accepts Parquet, Arrow IPC/Feather, CSV, TSV, and NDJSON files, globs, or directories,
+as well as :class:`polars.LazyFrame`, :class:`polars.DataFrame`, :class:`pyarrow.Table`,
+or :class:`pyarrow.dataset.Dataset`, with optional :class:`scisci.schema.ColumnMapping`
+projections.
 
 All table reads and preprocessing pipelines compile to lazy Polars query plans
 supporting Parquet predicate pushdown, column projection pushdown, and out-of-core
@@ -330,7 +330,7 @@ class TableSpec:
 
 
 class Dataset:
-    """Immutable, datasource-agnostic scientometrics dataset built on Polars ``LazyFrame``.
+    """Immutable scientometrics dataset built on Polars ``LazyFrame``.
 
     Parameters
     ----------
@@ -398,7 +398,8 @@ class Dataset:
 
         File stems (e.g., ``papers.parquet`` -> ``"papers"``) and subdirectories
         containing supported tabular files (e.g., ``paper_refs/`` -> ``"paper_refs"``)
-        are registered automatically. Pairs seamlessly with :meth:`materialize`.
+        are registered automatically. Matches the directory layout written by
+        :meth:`materialize`.
         """
         root = Path(directory)
         if not root.is_dir():
@@ -699,7 +700,7 @@ class Dataset:
         return self.table(TableName.PAPER_EMBEDDINGS)
 
     # ------------------------------------------------------------------
-    # Streaming Polars preprocessing pipelines (zero Python loops)
+    # Lazy Polars preprocessing pipelines
     # ------------------------------------------------------------------
 
     def remove_self_citations(
@@ -1133,9 +1134,9 @@ class Dataset:
     ) -> pl.LazyFrame:
         """Lazily prune ``paper_refs`` to the ``hops``-hop ego subgraph around ``focus_paper_ids``.
 
-        Ideal for streaming semi-join pruning of massive citation graphs prior to
-        materializing compact neighborhoods for Rust kernels (e.g., 2-hop disruption
-        or co-citation networks).
+        Prunes large citation graphs via lazy semi-joins before materializing
+        neighborhoods for Rust kernels (e.g., 2-hop disruption or co-citation
+        networks).
         """
         if hops < 0:
             raise ValueError(f"hops must be >= 0, got {hops}")

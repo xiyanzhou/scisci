@@ -53,7 +53,7 @@ pub struct DisruptionConfig {
     /// - `1` (default): classic $CD$ ($n_j = |\{c \in C(p) : s_p(c) \ge 1\}|$).
     /// - `5`: Bornmann et al. (2020) $DI_5$ ($n_{j,5} = |\{c \in C(p) : s_p(c) \ge 5\}|$).
     ///
-    /// **Important**: Citing papers with $1 \le s_p(c) < l$ are excluded from **both** $n_i$
+    /// Citing papers with $1 \le s_p(c) < l$ are excluded from both $n_i$
     /// ($s_p(c) = 0$) and $n_{j,l}$ ($s_p(c) \ge l$).
     pub threshold_l: u32,
     /// Shared-reference threshold $l_k \ge 1$ for $n_k$ (default `1`, matching Bornmann et al.
@@ -134,7 +134,7 @@ pub struct MultidimensionalImpactConfig {
 }
 
 /// Flat columnar output of [`multidimensional_impact`] (Bu, Waltman & Huang 2021
-/// *Quantitative Science Studies* 2(1):155–183).
+/// *Quantitative Science Studies* 2(1):155-183).
 ///
 /// Undefined / null ratios (e.g., when $CP = |C(p)| = 0$, or $|R(p)| = 0$ for `*_cited` /
 /// dependence metrics) are encoded as `f64::NAN`.
@@ -1376,12 +1376,12 @@ fn evaluate_multidimensional_paper(
 }
 
 /// Computes multi-dimensional citation impact metrics (Bu, Waltman & Huang 2021
-/// *Quantitative Science Studies* 2(1):155–183):
+/// *Quantitative Science Studies* 2(1):155-183):
 ///
-/// - **Axis A — Citation Depth & Breadth**: internal citation connectivity inside the induced
+/// - Axis A (Citation Depth and Breadth): internal citation connectivity inside the induced
 ///   citing subgraph $G_C(p)$ (`tr_citing`, `citation_depth`, `pcp_citing_gt0`,
 ///   `citation_breadth`, `citing_components` via iterative BFS, and `normalized_citing_components`).
-/// - **Axis B — Citation Dependence & Bibliographic Coupling Depth**: shared references between
+/// - Axis B (Citation Dependence and Bibliographic Coupling Depth): shared references between
 ///   citing papers $C(p)$ and focal references $R(p)$ (`tr_cited`, `mean_shared_refs`,
 ///   `citation_dependence`, `citation_independence`).
 ///
@@ -1656,7 +1656,7 @@ mod tests {
         );
         assert_close(ev_sym.disruption, sym5.disruption[0], 1e-12);
 
-        // Invalid thresholds rejected cleanly.
+        // Invalid thresholds return an error.
         assert!(disruption_index(
             &out_refs,
             &in_cites,

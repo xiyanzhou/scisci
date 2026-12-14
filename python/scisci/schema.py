@@ -1,8 +1,8 @@
 """Canonical table names, column constants, schemas, and column mapping contracts for `scisci`.
 
-`scisci` is datasource-agnostic: users can pass any Polars ``LazyFrame``/``DataFrame``,
-Apache Arrow table/dataset, or Parquet/IPC/CSV/TSV/NDJSON files and project them lazily
-into this clean, general-purpose scientometrics schema via :class:`ColumnMapping`.
+Tables can be passed as Polars ``LazyFrame``/``DataFrame``, Apache Arrow tables/datasets,
+or Parquet/IPC/CSV/TSV/NDJSON files and mapped lazily into this schema via
+:class:`ColumnMapping`.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ class SchemaValidationError(ValueError):
 
 
 class TableName(StrEnum):
-    """Canonical general-purpose scientometric entity and relation table names."""
+    """Canonical entity and relation table names."""
 
     # Core entity tables
     PAPERS = "papers"
@@ -159,7 +159,7 @@ def _dtype_compatible(
 
 @dataclass(frozen=True, slots=True)
 class TableSchema:
-    """Canonical schema contract for a general-purpose `scisci` table."""
+    """Schema contract for a `scisci` table."""
 
     name: TableName
     required_columns: Mapping[str, pl.DataType]

@@ -69,7 +69,7 @@ pub fn extract_array_chunks(input: AnyArray) -> PyResult<(Arc<Field>, Vec<ArrayR
 /// Extract a single contiguous [`ArrayRef`] from any Python Arrow-compatible column.
 ///
 /// When the input has a single chunk (the common case for rechunked Polars Series and PyArrow
-/// Arrays), this performs zero memory copies. Multi-chunk inputs are concatenated cleanly.
+/// Arrays), this performs zero memory copies. Multi-chunk inputs are concatenated.
 pub fn extract_contiguous_array(input: AnyArray) -> PyResult<(Arc<Field>, ArrayRef)> {
     let (field, mut chunks) = extract_array_chunks(input)?;
     match chunks.len() {

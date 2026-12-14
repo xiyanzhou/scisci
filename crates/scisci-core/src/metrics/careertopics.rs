@@ -208,7 +208,7 @@ impl AuthorScratch {
 
         // Build local unweighted, loop-free bibliographic coupling graph over `0..num_active`.
         // Because `author_papers.neighbors(author_id)` is strictly ascending, local index order
-        // preserves ascending `paper_id` order (ensuring deterministic min-paper-ID LCC tie-break).
+        // preserves ascending `paper_id` order for deterministic min-paper-ID LCC tie-breaking.
         self.ref_pairs.clear();
         for (local_idx, &p) in self.active_papers.iter().enumerate() {
             for &r in out_refs.neighbors(p) {

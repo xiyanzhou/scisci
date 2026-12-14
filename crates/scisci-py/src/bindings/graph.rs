@@ -1161,7 +1161,7 @@ pub fn louvain_communities(
 
 /// Compute Burt's structural holes metrics (`constraint`, `effective_size`, `efficiency`).
 ///
-/// Isolated nodes map to Arrow null (`None`) rather than `NaN`.
+/// Isolated nodes are returned as Arrow null (`None`), not `NaN`.
 #[pyfunction]
 #[pyo3(signature = (sources, targets, *, weights = None, node_ids = None))]
 pub fn structural_holes(

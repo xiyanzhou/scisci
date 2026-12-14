@@ -1338,8 +1338,7 @@ impl WeightedCsr {
 
     /// Filters edges by weight threshold `tau` in a single $O(\text{nnz})$ compaction pass.
     ///
-    /// - When `inclusive == false`: retains entries strictly satisfying `w > tau` (matching
-    ///   `pyscisci` `threshold_network` where `data <= threshold` is dropped).
+    /// - When `inclusive == false`: retains entries strictly satisfying `w > tau`.
     /// - When `inclusive == true`: retains entries satisfying `w >= tau`.
     pub fn threshold_network(&self, tau: f64, inclusive: bool) -> WeightedCsr {
         let mut new_offsets = Vec::with_capacity(self.num_rows + 1);

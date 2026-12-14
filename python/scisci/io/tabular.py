@@ -15,7 +15,7 @@ import gzip
 import os
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Literal, TypeAlias, TypeVar, cast
+from typing import IO, Any, Literal, TypeAlias, TypeVar, cast
 
 import polars as pl
 import pyarrow as pa
@@ -220,7 +220,7 @@ def scan_table(source: TableInput) -> pl.LazyFrame:
     if hasattr(source, "__arrow_c_stream__") and not isinstance(source, pl.Series):
         return pl.DataFrame(source).lazy()
     if hasattr(source, "__dataframe__"):
-        return pl.from_dataframe(source).lazy()
+        return pl.from_dataframe(cast("Any", source)).lazy()
     raise TypeError(
         f"Unsupported table input of type {type(source).__name__!r}. "
         f"Expected one of: {_SUPPORTED_INPUT_MESSAGE}."
@@ -271,7 +271,7 @@ def _write_text(df: pl.DataFrame, path: Path, *, separator: str, gzipped: bool) 
     df = _stringify_nested(df)
     if gzipped:
         with gzip.open(path, "wb") as fh:
-            df.write_csv(fh, separator=separator)  # type: ignore[arg-type]
+            df.write_csv(cast("IO[bytes]", fh), separator=separator)
     else:
         df.write_csv(path, separator=separator)
 
@@ -309,7 +309,7 @@ def write_table(frame: pl.DataFrame | pl.LazyFrame, output: OutputPath) -> pl.Da
         _write_text(df, path, separator="\t", gzipped=gzipped)
     elif gzipped:
         with gzip.open(path, "wb") as fh:
-            df.write_ndjson(fh)  # type: ignore[arg-type]
+            df.write_ndjson(cast("IO[bytes]", fh))
     else:
         df.write_ndjson(path)
     return df

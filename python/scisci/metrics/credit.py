@@ -1,4 +1,8 @@
-"""Rust-backed scientific credit allocation metrics.
+"""Scientific credit allocation metrics backed by ``scisci._core``.
+
+Table arguments accept file paths (``.parquet``, ``.csv``, ``.tsv``, ``.ipc``,
+``.ndjson``, globs) or Polars/PyArrow frames with explicit ``*_col`` column names.
+Pass ``output=`` to write the returned ``DataFrame`` directly to disk.
 
 Covers:
 
@@ -41,17 +45,6 @@ def credit_share(
     """Compute static Shen & Barabasi (2014) collective credit share for focus papers.
 
     Returns columns ``[paper_id, author_id, credit_share]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     refs_df = _collect_columns(
@@ -101,17 +94,6 @@ def credit_share_temporal(
     """Compute temporal cumulative Shen & Barabasi (2014) collective credit share.
 
     Returns columns ``[paper_id, author_id, year, credit_share]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     refs_df = _collect_columns(
@@ -148,9 +130,12 @@ def credit_share_temporal(
         focus_series,
         normed=normed,
     )
-    return _to_df(
-        tbl,
-        {"paper_id": paper_col, "author_id": author_col, "year": year_col},
+    return finalize_output(
+        _to_df(
+            tbl,
+            {"paper_id": paper_col, "author_id": author_col, "year": year_col},
+        ),
+        output,
     )
 
 
@@ -216,17 +201,6 @@ def diffusion_of_scientific_credit(
     When ``papers`` is provided, overrides inferred team sizes with ``papers[team_size_col]``.
     Returns a Polars ``DataFrame`` with columns ``[author_id, credit]`` (or
     ``(df, {"converged": bool, "iterations": int})`` when ``return_meta=True``).
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     refs_df = _collect_columns(
@@ -268,8 +242,8 @@ def diffusion_of_scientific_credit(
     )
     df = _to_df(tbl, {"author_id": author_col})
     if return_meta:
-        return df, meta
-    return df
+        return finalize_output((df, meta), output)
+    return finalize_output(df, output)
 
 
 __all__ = [

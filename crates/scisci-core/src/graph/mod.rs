@@ -1,7 +1,6 @@
-//! Flat CSR/CSC citation and bipartite graph structures and scientometric graph algorithms.
+//! Flat CSR/CSC citation and bipartite graph structures and graph algorithms.
 //!
-//! This module provides compact, parallel, `#![deny(unsafe_code)]` graph primitives engineered
-//! for billion-edge bibliometric datasets (OpenAlex, SciSciNet-v2, Semantic Scholar, WoS):
+//! All primitives use `#![deny(unsafe_code)]` and Rayon parallelism:
 //!
 //! - [`csr`]: Flat [`CsrGraph`], [`WeightedCsr`], and dual-view [`BipartiteGraph`] using `u32`
 //!   [`crate::NodeId`] targets (`4 bytes/edge`), `u64` row offsets (`>4B` edges), $O(V+E)$

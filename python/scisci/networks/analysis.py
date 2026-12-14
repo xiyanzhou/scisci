@@ -213,20 +213,9 @@ def extract_multiscale_backbone(
     weight_col: str = "weight",
     output: OutputPath | None = None,
 ) -> pl.DataFrame:
-    """Extract the Serrano et al. (2009) multiscale disparity backbone in Rust.
+    """Extract the Serrano et al. multiscale disparity backbone.
 
     Returns a Polars ``DataFrame`` with columns ``[source_col, target_col, weight_col]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df, src, dst, w = _collect_edges(
@@ -256,20 +245,9 @@ def schubert_glanzel_normalization(
     weight_col: str = "weight",
     output: OutputPath | None = None,
 ) -> pl.DataFrame:
-    """Apply Schubert & Glanzel (2006) sparse matrix normalization in Rust.
+    """Apply Schubert-Glanzel sparse matrix normalization.
 
     Returns a Polars ``DataFrame`` with columns ``[source_col, target_col, weight_col]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df, src, dst, w = _collect_edges(
@@ -297,17 +275,6 @@ def threshold_network(
     """Filter weighted edges by weight threshold (``w > threshold`` or ``w >= threshold``).
 
     Returns a Polars ``DataFrame`` with columns ``[source_col, target_col, weight_col]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df, src, dst, w = _collect_edges(
@@ -388,21 +355,10 @@ def sparse_pagerank(
     node_col: str = "node_id",
     output: OutputPath | None = None,
 ) -> pl.DataFrame | tuple[pl.DataFrame, ConvergenceMeta]:
-    """Compute sparse PageRank over a directed unweighted or weighted graph in Rust.
+    """Compute sparse PageRank over a directed unweighted or weighted graph.
 
     Returns a Polars ``DataFrame`` with columns ``[node_col, score]``, or
     ``(df, {"converged": bool, "iterations": int})`` when ``return_meta=True``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df, src, dst, w = _collect_edges(
@@ -496,21 +452,10 @@ def sparse_eigenvector_centrality(
     node_col: str = "node_id",
     output: OutputPath | None = None,
 ) -> pl.DataFrame | tuple[pl.DataFrame, ConvergenceMeta]:
-    """Compute sparse principal eigenvector centrality (shifted ``A + I`` by default) in Rust.
+    """Compute sparse principal eigenvector centrality (shifted ``A + I`` by default).
 
     Returns a Polars ``DataFrame`` with columns ``[node_col, score]``, or
     ``(df, {"converged": bool, "iterations": int})`` when ``return_meta=True``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df, src, dst, w = _collect_edges(
@@ -586,21 +531,10 @@ def connected_components(
     node_col: str = "node_id",
     output: OutputPath | None = None,
 ) -> pl.DataFrame | tuple[pl.DataFrame, ComponentsMeta]:
-    """Compute weakly or strongly connected components in Rust.
+    """Compute weakly or strongly connected components.
 
     Returns a Polars ``DataFrame`` with columns ``[node_col, component_id]``, or
     ``(df, {"num_components": int})`` when ``return_meta=True``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df, src, dst, w = _collect_edges(
@@ -641,22 +575,11 @@ def largest_connected_component(
     node_col: str = "node_id",
     output: OutputPath | None = None,
 ) -> pl.DataFrame:
-    """Compute the largest weakly or strongly connected component in Rust.
+    """Compute the largest weakly or strongly connected component.
 
     By default returns a 1-column Polars ``DataFrame`` ``[node_col]`` containing the node
     IDs in the largest connected component. When ``return_edges=True``, returns the induced
     LCC edge ``DataFrame``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df, src, dst, w = _collect_edges(
@@ -743,21 +666,10 @@ def louvain_communities(
     node_col: str = "node_id",
     output: OutputPath | None = None,
 ) -> pl.DataFrame | tuple[pl.DataFrame, LouvainMeta]:
-    """Run deterministic iterative Louvain community detection in Rust.
+    """Run deterministic iterative Louvain community detection.
 
     Returns a Polars ``DataFrame`` with columns ``[node_col, community_id]``, or
     ``(df, {"num_communities", "modularity", "levels"})`` when ``return_meta=True``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df, src, dst, w = _collect_edges(
@@ -800,21 +712,10 @@ def structural_holes(
     node_col: str = "node_id",
     output: OutputPath | None = None,
 ) -> pl.DataFrame:
-    """Compute Burt's structural holes metrics (constraint, effective size, efficiency) in Rust.
+    """Compute Burt's structural holes metrics (constraint, effective size, efficiency).
 
     Returns a Polars ``DataFrame`` with columns
     ``[node_col, constraint, effective_size, efficiency]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df, src, dst, w = _collect_edges(
@@ -877,21 +778,10 @@ def clustering_coefficient(
     node_col: str = "node_id",
     output: OutputPath | None = None,
 ) -> pl.DataFrame | tuple[pl.DataFrame, ClusteringMeta]:
-    """Compute exact local clustering coefficients, triangle counts, and global transitivity in Rust.
+    """Compute local clustering coefficients, triangle counts, and global transitivity.
 
     Returns a Polars ``DataFrame`` with columns ``[node_col, local_clustering, triangles]``,
     or ``(df, ClusteringMeta)`` when ``return_meta=True``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df, src, dst, _ = _collect_edges(
@@ -955,21 +845,10 @@ def k_core_decomposition(
     node_col: str = "node_id",
     output: OutputPath | None = None,
 ) -> pl.DataFrame | tuple[pl.DataFrame, KCoreMeta]:
-    """Compute Batagelj & Zaversnik (2003) exact $O(V + E)$ k-core decomposition in Rust.
+    """Compute Batagelj-Zaversnik k-core decomposition.
 
     Returns a Polars ``DataFrame`` with columns ``[node_col, core_number]``, or
     ``(df, {"max_core": int})`` when ``return_meta=True``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df, src, dst, _ = _collect_edges(

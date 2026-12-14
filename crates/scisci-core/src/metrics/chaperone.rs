@@ -1,5 +1,5 @@
 //! Venue-level chaperone effect null-model index (Sekara, Deville, Ahnert, Barabási,
-//! Sinatra & Lehmann 2018 *PNAS* 115(50):12603–12607).
+//! Sinatra & Lehmann 2018 *PNAS* 115(50):12603-12607).
 //!
 //! Computes the observed senior-author transition counts (`new`, `chaperoned`, `established`),
 //! observed chaperone ratio $c(v) = N_{\text{chaperoned}}(v) / N_{\text{new}}(v)$, and

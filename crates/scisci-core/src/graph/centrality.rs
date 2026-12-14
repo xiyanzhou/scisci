@@ -38,7 +38,7 @@ pub struct PageRankConfig<'a> {
     /// Convergence tolerance on L1 norm `||x^(t+1) - x^(t)||_1` (default: `1e-6`).
     pub tol: f64,
     /// When `false` (default), uses scale-invariant `L1 < tol`. When `true`, multiplies
-    /// tolerance by `N` (`L1 < N * tol`, legacy `pyscisci` behavior).
+    /// tolerance by `N` (`L1 < N * tol`).
     pub tol_scaled_by_n: bool,
     /// Optional non-negative personalization vector (L1-normalized internally; default: uniform).
     pub personalization: Option<&'a [f64]>,
@@ -519,7 +519,7 @@ fn validate_eigenvector_params(config: &EigenvectorConfig<'_>) -> Result<()> {
 /// on a square weighted CSR matrix $A$, L2-normalized per iteration with L1 convergence test.
 ///
 /// Defaults to `shift = true` (iterating $\mathbf{x} \leftarrow \mathbf{x}^T (A + I)$) so
-/// periodic and bipartite graphs converge cleanly instead of oscillating.
+/// periodic and bipartite graphs converge instead of oscillating.
 pub fn sparse_eigenvector_centrality(
     graph: &WeightedCsr,
     config: &EigenvectorConfig<'_>,
@@ -1172,7 +1172,7 @@ mod tests {
 
     #[test]
     fn pagerank_scale_invariant_tol_and_non_convergence() {
-        // Star + tail graph with N = 1000: pyscisci's `err < N * tol` would stop on iteration 1!
+        // Path graph with N = 1000: scale-invariant `err < tol` must iterate past step 1.
         let n = 1000usize;
         let mut edges = Vec::with_capacity(n);
         for i in 0..(n - 1) as u32 {

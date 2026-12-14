@@ -743,7 +743,7 @@ mod tests {
 
     #[test]
     fn test_h_index_f64_fractional_bug_fix() {
-        // pyscisci bug: [0.5] gave h=1 because 0.5 > 0. Correct Hirsch h-index is 0.
+        // Fractional citations below 1 must yield h = 0.
         assert_eq!(h_index_f64(&[0.5]), 0);
         assert_eq!(h_index_f64(&[0.99, 0.5, 0.1]), 0);
         assert_eq!(h_index_f64(&[1.0, 0.9]), 1);
@@ -755,7 +755,7 @@ mod tests {
     fn test_g_index_exact_and_pyscisci_off_by_one_fix() {
         assert_eq!(g_index(&[]), 0);
         assert_eq!(g_index(&[0, 0, 0]), 0);
-        // pyscisci off-by-one bug: [2, 0] returned g=2 instead of g=1 (2 >= 1^2, 2 < 2^2).
+        // [2, 0] has g = 1 because 2 >= 1^2 and 2 < 2^2.
         assert_eq!(g_index(&[2, 0]), 1);
         assert_eq!(g_index(&[4, 0]), 2);
         assert_eq!(g_index(&[10, 0, 0, 0]), 3); // 10 >= 9, 10 < 16
@@ -818,7 +818,7 @@ mod tests {
         assert!(approx_eq(res.beauty_coefficient, 15.0, 1e-12));
         assert_eq!(res.awakening_time, 3);
 
-        // Verify pyscisci mutation bug is fixed: c_0 = 0 must stay 0 in l_t and numerators.
+        // c_0 = 0 must remain 0 in l_t and numerators (only the denominator floors at 1).
         // Series [0, 1, 10]: t_m = 2, c_0 = 0, c_2 = 10 -> l_0=0, l_1=5, l_2=10
         // B = (0-0)/1 + (5-1)/1 + (10-10)/10 = 4.0; d_1 = |10*1 - 2*1 + 0|/sqrt(104) > 0 -> t_a=1
         let res2 = beauty_coefficient(&[0, 1, 10], true).unwrap();

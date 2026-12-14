@@ -60,7 +60,7 @@ class Filter(ABC):
         """Filter a Polars :class:`polars.LazyFrame` lazily using this predicate."""
         return lf.filter(self.to_expr(mapping=mapping))
 
-    # Ergonomic static constructors mirroring module-level helper functions
+    # Static constructors mirroring the module-level helpers
     @staticmethod
     def year(
         start: int | None = None,
@@ -178,7 +178,7 @@ class NotFilter(Filter):
 
 @dataclass(frozen=True, slots=True)
 class YearFilter(Filter):
-    """Publication year range filter pushing down cleanly to Parquet statistics."""
+    """Publication year range filter compatible with Parquet predicate pushdown."""
 
     start: int | None = None
     end: int | None = None

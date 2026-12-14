@@ -92,17 +92,9 @@ def reference_age_stats(
     include_hotspot:
         When ``True``, appends boolean column ``is_hotspot`` evaluated within each
         publication-year cohort (when ``papers`` is provided) or globally.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
+    output:
+        Optional output path (``.parquet``, ``.csv``, ``.tsv``, ``.ipc``, ``.ndjson``)
+        to write the result to disk.
     """
     if price_window < 0:
         raise ValueError(f"price_window must be >= 0, got {price_window}")

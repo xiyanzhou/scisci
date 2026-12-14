@@ -19,6 +19,7 @@ from scisci.io.tabular import (
     TableInput,
     finalize_output,
     is_table_source,
+    read_table,
     scan_table,
     write_table,
 )
@@ -213,27 +214,55 @@ def _extract_id_series(
     return pl.Series(col_name, items)
 
 
-def _parse_vector_column(df: pl.DataFrame, col: str) -> pl.DataFrame:
-    """Parse a text vector column (JSON ``[1.0, 2.0]`` or ``1.0,2.0``) into ``List(Float64)``.
+def _parse_embedding_column(df: pl.DataFrame, embedding_col: str) -> pl.DataFrame:
+    """Parse a string embedding column (JSON ``[0.1, 0.2]`` or whitespace/comma floats) into ``List(Float64)``.
 
     Embeddings stored in CSV/TSV files round-trip as strings; the Rust kernels need a
-    numeric list, so this coercion runs only when ``col`` is actually a ``String`` column.
+    numeric list or fixed-size array, so this coercion runs only when ``embedding_col``
+    is ``String``, ``Categorical``, or ``Null``.
     """
-    if col not in df.columns or df.schema[col] != pl.String:
+    if embedding_col not in df.columns:
         return df
-    text = pl.col(col).str.strip_chars()
-    elements = pl.element().str.strip_chars().cast(pl.Float64)
-    return df.with_columns(
-        pl.when(text.is_not_null() & (text != ""))
-        .then(text.str.strip_chars("[]").str.split(",").list.eval(elements))
-        .otherwise(None)
-        .alias(col)
-    )
+    dtype = df.schema[embedding_col]
+    if isinstance(dtype, (pl.List, pl.Array)):
+        return df
+    if dtype == pl.Null:
+        return df.with_columns(pl.col(embedding_col).cast(pl.List(pl.Float64)))
+    if dtype not in (pl.String, pl.Categorical):
+        return df
+
+    col_expr = pl.col(embedding_col).cast(pl.String) if dtype == pl.Categorical else pl.col(embedding_col)
+    try:
+        return df.with_columns(col_expr.str.json_decode(pl.List(pl.Float64)).alias(embedding_col))
+    except (pl.exceptions.ComputeError, ValueError):
+        stripped = col_expr.str.strip_chars(" \t\r\n[]()")
+        return df.with_columns(
+            pl.when(col_expr.is_null() | (stripped == ""))
+            .then(pl.lit(None, dtype=pl.List(pl.Float64)))
+            .otherwise(
+                stripped.str.replace_all(r"[\s,]+", ",")
+                .str.split(",")
+                .cast(pl.List(pl.Float64))
+            )
+            .alias(embedding_col)
+        )
+
+
+def _parse_vector_column(df: pl.DataFrame, col: str) -> pl.DataFrame:
+    """Alias for :func:`_parse_embedding_column`."""
+    return _parse_embedding_column(df, col)
 
 
 def _to_df(table: Any, rename: Mapping[str, str] | None = None) -> pl.DataFrame:
-    """Wrap a ``pyo3_arrow.PyTable`` zero-copy as a Polars ``DataFrame`` with optional renames."""
-    df = pl.DataFrame(table)
+    """Convert a ``pyo3_arrow.PyTable`` (zero-copy) or any ``TableInput`` to a ``DataFrame``."""
+    if isinstance(table, pl.DataFrame):
+        df = table
+    elif isinstance(table, pl.LazyFrame):
+        df = table.collect(engine="streaming")
+    elif hasattr(table, "__arrow_c_stream__") or hasattr(table, "__arrow_c_array__"):
+        df = pl.DataFrame(table)
+    else:
+        df = scan_table(table).collect(engine="streaming")
     if rename:
         active = {old: new for old, new in rename.items() if old != new and old in df.columns}
         if active:
@@ -250,10 +279,12 @@ __all__ = [
     "KCoreMeta",
     "LouvainMeta",
     "OutputPath",
+    "PathLikeStr",
     "TableInput",
     "_collect_columns",
     "_extract_id_series",
     "_get_core",
+    "_parse_embedding_column",
     "_parse_vector_column",
     "_require_columns",
     "_resolve_column",
@@ -261,6 +292,7 @@ __all__ = [
     "_to_df",
     "_to_lazy",
     "finalize_output",
+    "read_table",
     "scan_table",
     "write_table",
 ]

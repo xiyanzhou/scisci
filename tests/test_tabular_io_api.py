@@ -290,7 +290,9 @@ def files(request: pytest.FixtureRequest, tmp_path: Path) -> Files:
     return Files(tmp_path / request.param, request.param)
 
 
-def _both(fn: Callable[..., Any], file_args: tuple[Any, ...], mem_args: tuple[Any, ...], **kw: Any) -> tuple[Any, Any]:
+def _both(
+    fn: Callable[..., Any], file_args: tuple[Any, ...], mem_args: tuple[Any, ...], **kw: Any
+) -> tuple[Any, Any]:
     return fn(*file_args, **kw), fn(*mem_args, **kw)
 
 
@@ -339,9 +341,10 @@ def test_embedding_novelty_from_files_including_text_vectors(files: Files) -> No
     _assert_same(got, exp)
     if files.fmt in ("csv", "tsv"):
         # The embedding column really is text on disk.
-        assert pl.read_csv(files.embs, separator="\t" if files.fmt == "tsv" else ",").schema[
-            VEC
-        ] == pl.String
+        assert (
+            pl.read_csv(files.embs, separator="\t" if files.fmt == "tsv" else ",").schema[VEC]
+            == pl.String
+        )
 
 
 def test_credit_share_from_files(files: Files) -> None:
@@ -507,7 +510,9 @@ def test_network_analysis_from_files(files: Files, tmp_path: Path) -> None:
     assert cc_file.height == 9
     _assert_same(
         cc_file,
-        networks.connected_components(mem, nodes=pl.Series(["A", "B", "C", "D", "E", "F", "G", "H", "Z"]), **w_kw),
+        networks.connected_components(
+            mem, nodes=pl.Series(["A", "B", "C", "D", "E", "F", "G", "H", "Z"]), **w_kw
+        ),
     )
 
 

@@ -1,5 +1,5 @@
 //! Geographic team dispersion and remote-collaboration metrics (Lin, Frey & Wu 2023 *Nature*
-//! 623:987–991, "Remote collaboration fuses fewer breakthrough ideas").
+//! 623:987-991, "Remote collaboration fuses fewer breakthrough ideas").
 //!
 //! Computes exact pairwise Haversine great-circle distances in kilometers over CSR-grouped
 //! per-paper affiliation coordinates `(lat, lon)` in degrees. Identical locations within a paper
@@ -32,7 +32,7 @@ pub enum RemoteMode {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GeoDispersionConfig {
     /// Distance threshold in kilometers strictly above which a team is classified as remote
-    /// (default: `10.0` km per Lin et al. 2023 main text; common robustness values include
+    /// (default: `10.0` km per Lin et al. 2023 main text; common sensitivity values include
     /// `0.0`, `1.0`, `5.0`, `10.0`, and `100.0`).
     pub remote_threshold_km: f64,
     /// Distance statistic compared against `remote_threshold_km` (default: [`RemoteMode::Max`]).

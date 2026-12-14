@@ -1,10 +1,10 @@
 //! Team freshness and prior familiarity metrics (Zeng, Fan, Di, Wang & Havlin 2021
-//! *Nature Human Behaviour* 5:1429–1435).
+//! *Nature Human Behaviour* 5:1429-1435).
 //!
 //! Uses an $O(|PAA|)$-RAM author-to-sorted-papers CSR (packing `(year, paper_id)` into a single
 //! order-preserving `u64`) and adaptive merge/galloping sorted-slice intersection across teammates
-//! in parallel via Rayon — avoiding any $O(\sum k^2)$ historical pair table in memory and
-//! allocating zero heap memory inside per-paper evaluation loops.
+//! in parallel via Rayon. This avoids building an $O(\sum k^2)$ historical pair table and performs
+//! no heap allocation inside per-paper loops.
 
 use rayon::prelude::*;
 

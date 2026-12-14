@@ -2075,7 +2075,7 @@ mod tests {
         assert!(approx_eq(m_raw.get(1, 1), 0.5, 1e-12));
         assert!(approx_eq(m_raw.get(2, 0), 1.0, 1e-12));
 
-        // Temporal shares must retain i > j asymmetric entries (fixing pyscisci bug!)
+        // Temporal shares must retain i > j asymmetric entries.
         let t_shares = field_citation_share_temporal(
             3,
             &paper_years,
@@ -2391,8 +2391,8 @@ mod tests {
 
     #[test]
     fn test_temporal_strength_citations_direction_and_distances() {
-        // Verify Citations direction uses cited_year (not citing_year!) and temporal strength
-        // accumulates baseline_year <= paper_year <= y cleanly.
+        // Verify Citations direction uses cited_year (not citing_year) and temporal strength
+        // accumulates baseline_year <= paper_year <= y.
         let paper_years = [2000_i16, 2001, 2005];
         let pf_offsets = [0_u64, 1, 2, 3];
         let pf_fields = [0_u32, 1, 2];

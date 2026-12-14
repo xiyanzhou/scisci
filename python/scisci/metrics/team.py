@@ -1,11 +1,13 @@
 """Team academic age diversity, freshness, geographic dispersion, and chaperone metrics.
 
-Combines pure-Polars streaming implementations (``team_career_age``,
-``collaboration_scope``, ``chaperone_status``) with zero-copy Rust-backed kernels:
+Table inputs accept file paths (``.parquet``, ``.csv``, ``.tsv``, ``.ipc``,
+``.ndjson``, or globs), Polars ``DataFrame``/``LazyFrame``, or ``pyarrow.Table``,
+with explicit ``*_col`` column names. Pass ``output=`` to any function to write
+its result to disk (format inferred from suffix).
 
-- ``team_freshness`` (Zeng et al. 2021 *Nat. Hum. Behav.*)
-- ``geo_dispersion`` (Lin, Frey & Wu 2023 *Nature*)
-- ``chaperone_venue_index`` (Sekara et al. 2018 *PNAS*)
+Includes ``team_career_age``, ``collaboration_scope``, ``chaperone_status``,
+``team_freshness`` (Zeng et al. 2021), ``geo_dispersion`` (Lin, Frey & Wu 2023),
+and ``chaperone_venue_index`` (Sekara et al. 2018).
 """
 
 from __future__ import annotations
@@ -63,17 +65,6 @@ def team_career_age(
     ``paper_id``, ``team_size``, ``mean_career_age``, ``min_career_age``,
     ``max_career_age``, ``std_career_age``, ``career_age_span``, ``rookie_fraction``,
     ``first_author_age``, and ``last_author_age``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if rookie_max_age < 0:
         raise ValueError(f"rookie_max_age must be >= 0, got {rookie_max_age}")
@@ -167,17 +158,6 @@ def collaboration_scope(
 
     If ``affiliations`` is provided, joins ``country_code`` via ``affiliation_id``;
     otherwise uses ``country_code`` directly from ``paper_authors`` when present.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     pa_lf = _to_lazy(paper_authors)
     pa_schema = _require_columns(pa_lf, [paper_col], table_name="paper_authors")
@@ -273,13 +253,13 @@ def chaperone_status(
 
     For every ``(author, source, paper)`` in venue ``v`` at year ``y_p``:
 
-    - **Sekara (2018) status** (when senior role metadata is available):
+    - Sekara (2018) status (when senior role metadata is available):
       - ``"established"``: author previously published as senior author in venue ``v``
         (``y_sen(a, v) < y_p`` under ``strict_prior_year=True``).
       - ``"chaperoned"``: author has prior publication in venue ``v`` (``y_any(a, v) < y_p``),
         but not previously as senior author.
       - ``"new"``: author has no prior publication in venue ``v``.
-    - **Team co-author chaperone indicators**:
+    - Team co-author chaperone indicators:
       - ``is_venue_veteran``: author published previously in venue ``v``.
       - ``is_team_chaperoned``: author is new to venue ``v`` and at least one co-author on
         paper ``p`` is a venue veteran.
@@ -310,17 +290,6 @@ def chaperone_status(
         ``"author_paper"`` (default) emits one row per ``(paper, author, source)`` with
         both author-level and paper-level columns; ``"paper"`` aggregates to one row per
         ``(paper, source)``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if senior_position not in _VALID_SENIOR_POSITIONS:
         raise ValueError(
@@ -569,17 +538,6 @@ def team_freshness(
 
     Returns columns ``[paper_id, freshness, prior_familiarity, repeat_pair_share,
     newcomer_share, career_newcomer_fraction, repeat_pair_count, total_pairs, team_size]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     p_df = _collect_columns(
@@ -633,24 +591,13 @@ def geo_dispersion(
 
     Accepts either:
 
-    - ``(paper_authors, affiliations)`` — joins ``latitude`` and ``longitude`` lazily via
-      ``affiliation_id`` before streaming collection; or
+    - ``(paper_authors, affiliations)``: joins ``latitude`` and ``longitude`` lazily via
+      ``affiliation_id`` before collecting; or
     - a single ``paper_locations`` table already containing ``(paper_id, latitude, longitude)``
       with ``affiliations=None``.
 
     Returns columns ``[paper_id, mean_distance_km, max_distance_km, min_distance_km,
     median_distance_km, is_remote, unique_locations, valid_points]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     if affiliations is not None:
@@ -719,17 +666,6 @@ def chaperone_venue_index(
 
     Returns columns ``[source_id, n_new, n_chaperoned, n_established, observed_ratio,
     null_mean_ratio, null_std_ratio, chaperone_index, chaperoned_share, valid_shuffles]``.
-
-    Table inputs and outputs
-    ------------------------
-    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
-    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
-    text formats), a glob pattern, a directory, or a list of paths, as well as a
-    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
-    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
-    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
-    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
-    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     p_lf = _to_lazy(papers)
