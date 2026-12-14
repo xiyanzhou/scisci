@@ -12,8 +12,12 @@
 //!   Rao-Stirling interdisciplinarity, and research pivot score (`pivot_score`).
 //!
 //! Graph-dependent scientometric kernels built directly on [`crate::graph`]:
-//! - [`disruption`]: Funk & Owen-Smith (2017) / Wu et al. (2019) / Park et al. (2023)
-//!   disruption index ($CD$ / $CD_t$).
+//! - [`disruption`]: Funk & Owen-Smith (2017) / Wu et al. (2019) / Bornmann et al. (2020) /
+//!   Bu, Waltman & Huang (2021) / Park et al. (2023) disruption index ($CD$, $DI_l$, $DI_{\text{nok}}$,
+//!   $m$-index) and multi-dimensional citation impact.
+//! - [`rcr`]: Hutchins et al. (2016) / NIH iCite 2-hop co-citation Field Citation Rate (`FCR`)
+//!   and Relative Citation Ratio (`RCR`).
+//! - [`chaperone`]: Sekara et al. (2018) venue-level chaperone effect null-model index $C(v)$.
 //! - [`netnormcite`]: Ke, Gates & Barabasi (2023) network-normalized citation index
 //!   ($C_{\text{norm}}^T$).
 //! - [`credit`]: Shen & Barabasi (2014) collective credit share and Radicchi et al. (2009)
@@ -21,22 +25,29 @@
 //! - [`careertopics`]: Zeng et al. (2019) career co-citing topic detection and switching analysis.
 
 pub mod careertopics;
+pub mod chaperone;
 pub mod credit;
 pub mod disruption;
 pub mod diversity;
 pub mod impact;
 pub mod netnormcite;
 pub mod novelty;
+pub mod rcr;
 pub mod trajectory;
 
 use crate::error::{Result, ScisciError};
 
 pub use careertopics::{career_cociting_network_topics, CareerTopicsConfig, CareerTopicsResult};
+pub use chaperone::{chaperone_venue_index, ChaperoneConfig, ChaperoneVenueResult, SeniorRole};
 pub use credit::{
     author_citation_network, credit_share, credit_share_temporal, diffusion_of_scientific_credit,
     CreditShareConfig, CreditShareResult, DiffusionCreditConfig, TemporalCreditShareResult,
 };
-pub use disruption::{disruption_index, DisruptionConfig, DisruptionResult};
+pub use disruption::{
+    disruption_index, disruption_nok, multidimensional_impact, DisruptionConfig,
+    DisruptionNokResult, DisruptionResult, MultidimensionalImpactConfig,
+    MultidimensionalImpactResult,
+};
 pub use diversity::{
     compute_gini, compute_shannon_entropy, compute_simpson_index, field_citation_distance,
     field_citation_distance_temporal, field_citation_share, field_citation_share_temporal,
@@ -56,6 +67,10 @@ pub use impact::{
 };
 pub use netnormcite::{netnormcite_index, NetNormCiteConfig, NetNormCiteResult};
 pub use novelty::{novelty_conventionality, NoveltyConfig, NoveltyResult};
+pub use rcr::{
+    article_citation_rate, field_citation_rate, relative_citation_ratio, CocitationWeighting,
+    FcrConfig, FcrResult, RcrConfig, RcrRegression, RcrResult,
+};
 pub use trajectory::{
     career_hotstreak, career_hotstreak_from_series, compute_career_hotstreak, fit_wsb_curve,
     longterm_impact, longterm_impact_single, wsb_predict, yearly_productivity_trajectory,

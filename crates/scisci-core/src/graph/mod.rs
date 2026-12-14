@@ -19,12 +19,16 @@
 //!   connected components ([`largest_connected_component`], [`connected_components`]).
 //! - [`community`]: Deterministic iterative unweighted/weighted [`louvain`] modularity optimization
 //!   and [`modularity`] evaluation.
+//! - [`topology`]: Burt's structural holes ([`structural_holes`], [`structural_holes_unweighted`]),
+//!   Chiba-Nishizeki [`clustering_coefficient`], and Batagelj-Zaveršnik $O(V+E)$
+//!   [`k_core_decomposition`].
 
 pub mod backbone;
 pub mod centrality;
 pub mod community;
 pub mod csr;
 pub mod projection;
+pub mod topology;
 
 pub use backbone::{
     extract_multiscale_backbone, schubert_glanzel_normalization, threshold_network, BackboneConfig,
@@ -48,4 +52,9 @@ pub use projection::{
     project_rows_temporal_by_row_year, spgemm, CitationFocusConstraint, CitationNetworkConfig,
     FocusConstraint, ProjectionConfig, ProjectionWeighting, TemporalCsrGraph, TemporalNetwork,
     MISSING_YEAR,
+};
+pub use topology::{
+    clustering_coefficient, clustering_coefficient_with_config, k_core_decomposition,
+    structural_holes, structural_holes_unweighted, ClusteringConfig, ClusteringResult, KCoreResult,
+    StructuralHolesResult,
 };
