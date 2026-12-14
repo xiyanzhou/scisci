@@ -246,10 +246,13 @@ fn intern_citation_graph_inputs(
             let p_nodes = paper_interner.intern_array(p_arr.as_ref(), "paper_ids")?;
             Some((p_nodes, y_vals))
         }
-        (Some(_), None) => {
-            return Err(PyValueError::new_err(
-                "paper_ids provided without pub_years",
-            ));
+        (Some(p_ids), None) => {
+            // Years are optional unless a citation or reference window is used. Intern the
+            // IDs so output rows keep the caller's identifiers; the core validates whether
+            // a window needs years.
+            let p_arr = extract_array(p_ids)?;
+            paper_interner.intern_array(p_arr.as_ref(), "paper_ids")?;
+            None
         }
         (None, Some(_)) => {
             return Err(PyValueError::new_err(

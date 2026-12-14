@@ -19,6 +19,7 @@ import pytest
 from polars.testing import assert_frame_equal
 
 from scisci import metrics, networks
+from scisci.schema import SchemaValidationError
 
 FORMATS = ["csv", "tsv", "parquet", "ipc", "ndjson"]
 
@@ -745,3 +746,27 @@ def test_file_in_file_out_pipeline(tmp_path: Path) -> None:
     _assert_written(ranks_path, ranks)
     assert sorted(ranks["node_id"].to_list()) == ["A1", "A2", "A3", "A4"]
     assert abs(sum(ranks["score"].to_list()) - 1.0) < 1e-9
+
+
+def test_disruption_without_year_column(tmp_path: Path) -> None:
+    """A year column is only required when a citation or reference window is used."""
+    refs = _write(
+        pl.DataFrame({SRC: ["P2", "P3"], DST: ["P1", "P1"]}),
+        tmp_path / "refs.parquet",
+    )
+    papers = _write(
+        pl.DataFrame({WORK: ["P1", "P2", "P3"]}),
+        tmp_path / "papers.parquet",
+    )
+    kw: dict[str, Any] = {**REF_COLS, "paper_col": WORK}
+
+    for fn in (
+        metrics.disruption_index,
+        metrics.disruption_nok,
+        metrics.multidimensional_impact,
+    ):
+        res = fn(refs, papers, **kw)
+        assert set(res[WORK].to_list()) == {"P1", "P2", "P3"}
+
+    with pytest.raises(SchemaValidationError):
+        metrics.disruption_index(refs, papers, cite_window=(0, 2), **kw)

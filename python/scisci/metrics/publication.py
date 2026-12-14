@@ -128,17 +128,19 @@ def disruption_index(
         table_name="paper_refs",
     )
 
+    needs_year = cite_window is not None or ref_window is not None
     p_ids: pl.Series | None = None
     p_yrs: pl.Series | None = None
     if papers is not None:
+        paper_cols = [paper_col, year_col] if needs_year else [paper_col]
         p_df = _collect_columns(
             papers,
-            [paper_col, year_col],
+            paper_cols,
             non_null=[paper_col],
             table_name="papers",
         )
         p_ids = p_df[paper_col]
-        p_yrs = p_df[year_col]
+        p_yrs = p_df[year_col] if needs_year else None
 
     id_dtype = p_ids.dtype if p_ids is not None else refs_df[citing_col].dtype
     focus_series = (
@@ -204,17 +206,19 @@ def disruption_nok(
         table_name="paper_refs",
     )
 
+    needs_year = cite_window is not None or ref_window is not None
     p_ids: pl.Series | None = None
     p_yrs: pl.Series | None = None
     if papers is not None:
+        paper_cols = [paper_col, year_col] if needs_year else [paper_col]
         p_df = _collect_columns(
             papers,
-            [paper_col, year_col],
+            paper_cols,
             non_null=[paper_col],
             table_name="papers",
         )
         p_ids = p_df[paper_col]
-        p_yrs = p_df[year_col]
+        p_yrs = p_df[year_col] if needs_year else None
 
     id_dtype = p_ids.dtype if p_ids is not None else refs_df[citing_col].dtype
     focus_series = (
@@ -279,17 +283,19 @@ def multidimensional_impact(
         table_name="paper_refs",
     )
 
+    needs_year = cite_window is not None or ref_window is not None
     p_ids: pl.Series | None = None
     p_yrs: pl.Series | None = None
     if papers is not None:
+        paper_cols = [paper_col, year_col] if needs_year else [paper_col]
         p_df = _collect_columns(
             papers,
-            [paper_col, year_col],
+            paper_cols,
             non_null=[paper_col],
             table_name="papers",
         )
         p_ids = p_df[paper_col]
-        p_yrs = p_df[year_col]
+        p_yrs = p_df[year_col] if needs_year else None
 
     id_dtype = p_ids.dtype if p_ids is not None else refs_df[citing_col].dtype
     focus_series = (
@@ -757,17 +763,19 @@ def rao_stirling_interdisciplinarity(
         table_name="paper_refs",
     )
 
+    needs_year = temporal
     p_ids: pl.Series | None = None
     p_yrs: pl.Series | None = None
     if papers is not None:
+        paper_cols = [paper_col, year_col] if needs_year else [paper_col]
         p_df = _collect_columns(
             papers,
-            [paper_col, year_col],
+            paper_cols,
             non_null=[paper_col],
             table_name="papers",
         )
         p_ids = p_df[paper_col]
-        p_yrs = p_df[year_col]
+        p_yrs = p_df[year_col] if needs_year else None
 
     dist_i: pl.Series | None = None
     dist_j: pl.Series | None = None
