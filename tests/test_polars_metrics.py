@@ -1128,7 +1128,7 @@ class TestJournalMetrics(unittest.TestCase):
     def test_compute_rcr_from_fcr_calibration_modes_and_edge_cases(self) -> None:
         fcrs_2020 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
         acrs_2020 = [2.5, 4.8, 7.2, 8.5, 11.0, 13.5, 14.5, 17.2, 19.0, 30.0]
-        cites_2020 = [int(round(a * 4)) for a in acrs_2020]
+        cites_2020 = [round(a * 4) for a in acrs_2020]
 
         papers = pl.DataFrame(
             {

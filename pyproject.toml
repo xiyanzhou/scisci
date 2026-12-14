@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.7,<2.0"]
+requires = ["maturin>=1.9,<2.0"]
 build-backend = "maturin"
 
 [project]
@@ -7,7 +7,8 @@ name = "scisci"
 version = "0.1.0"
 description = "High-performance, low-memory Science of Science analytics library powered by Rust, Arrow, and Polars."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [
     { name = "scisci contributors" },
@@ -24,7 +25,6 @@ keywords = [
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -49,7 +49,7 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.8",
     "mypy>=1.13",
-    "maturin>=1.7",
+    "maturin>=1.9",
 ]
 
 [tool.maturin]
@@ -59,6 +59,10 @@ module-name = "scisci._core"
 features = ["extension-module"]
 bindings = "pyo3"
 strip = true
+exclude = [
+    "docs/assets/*",
+    "target/*",
+]
 
 [tool.ruff]
 line-length = 100

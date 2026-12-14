@@ -16,11 +16,13 @@ import polars as pl
 
 from scisci._bridge import (
     IdInput,
+    OutputPath,
     _collect_columns,
     _extract_id_series,
     _get_core,
     _schema_of,
     _to_df,
+    finalize_output,
 )
 from scisci.metrics._polars import (
     Frame,
@@ -49,6 +51,7 @@ def team_career_age(
     author_col: str = Cols.AUTHOR_ID,
     year_col: str = Cols.YEAR,
     position_col: str | None = Cols.AUTHOR_POSITION,
+    output: OutputPath | None = None,
 ) -> Frame:
     """Compute per-paper team academic career age statistics.
 
@@ -60,6 +63,17 @@ def team_career_age(
     ``paper_id``, ``team_size``, ``mean_career_age``, ``min_career_age``,
     ``max_career_age``, ``std_career_age``, ``career_age_span``, ``rookie_fraction``,
     ``first_author_age``, and ``last_author_age``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if rookie_max_age < 0:
         raise ValueError(f"rookie_max_age must be >= 0, got {rookie_max_age}")
@@ -133,7 +147,7 @@ def team_career_age(
         aggs.append(pl.lit(None, dtype=pl.Float64).alias("last_author_age"))
 
     out = aged.group_by(paper_col).agg(aggs)
-    return _preserve_frame_type(out, paper_authors, papers)
+    return _preserve_frame_type(out, paper_authors, papers, output=output)
 
 
 def collaboration_scope(
@@ -143,6 +157,7 @@ def collaboration_scope(
     paper_col: str = Cols.PAPER_ID,
     affiliation_col: str = Cols.AFFILIATION_ID,
     country_col: str = Cols.COUNTRY_CODE,
+    output: OutputPath | None = None,
 ) -> Frame:
     """Compute per-paper institutional and international collaboration scope indicators.
 
@@ -152,6 +167,17 @@ def collaboration_scope(
 
     If ``affiliations`` is provided, joins ``country_code`` via ``affiliation_id``;
     otherwise uses ``country_code`` directly from ``paper_authors`` when present.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     pa_lf = _to_lazy(paper_authors)
     pa_schema = _require_columns(pa_lf, [paper_col], table_name="paper_authors")
@@ -223,7 +249,7 @@ def collaboration_scope(
             .alias("is_international"),
         )
     )
-    return _preserve_frame_type(out, paper_authors, affiliations)
+    return _preserve_frame_type(out, paper_authors, affiliations, output=output)
 
 
 def chaperone_status(
@@ -241,6 +267,7 @@ def chaperone_status(
     source_col: str = Cols.SOURCE_ID,
     position_col: str = Cols.AUTHOR_POSITION,
     corresponding_col: str = Cols.IS_CORRESPONDING,
+    output: OutputPath | None = None,
 ) -> Frame:
     """Classify Sekara et al. (2018) chaperone status and paper-level venue veteran indicators.
 
@@ -283,6 +310,17 @@ def chaperone_status(
         ``"author_paper"`` (default) emits one row per ``(paper, author, source)`` with
         both author-level and paper-level columns; ``"paper"`` aggregates to one row per
         ``(paper, source)``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if senior_position not in _VALID_SENIOR_POSITIONS:
         raise ValueError(
@@ -512,7 +550,7 @@ def chaperone_status(
             pl.col("team_chaperoned_newcomer_count").first(),
         )
 
-    return _preserve_frame_type(out, paper_authors, papers, paper_sources)
+    return _preserve_frame_type(out, paper_authors, papers, paper_sources, output=output)
 
 
 def team_freshness(
@@ -525,11 +563,23 @@ def team_freshness(
     paper_col: str = Cols.PAPER_ID,
     author_col: str = Cols.AUTHOR_ID,
     year_col: str = Cols.YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute Zeng et al. (2021) team freshness, prior familiarity, and newcomer share in Rust.
 
     Returns columns ``[paper_id, freshness, prior_familiarity, repeat_pair_share,
     newcomer_share, career_newcomer_fraction, repeat_pair_count, total_pairs, team_size]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     p_df = _collect_columns(
@@ -563,7 +613,7 @@ def team_freshness(
         strict_prior_year=strict_prior_year,
         max_team_size=max_team_size,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 def geo_dispersion(
@@ -577,6 +627,7 @@ def geo_dispersion(
     affiliation_col: str = Cols.AFFILIATION_ID,
     latitude_col: str = Cols.LATITUDE,
     longitude_col: str = Cols.LONGITUDE,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute Lin, Frey & Wu (2023) geographic team dispersion and remote indicators in Rust.
 
@@ -589,6 +640,17 @@ def geo_dispersion(
 
     Returns columns ``[paper_id, mean_distance_km, max_distance_km, min_distance_km,
     median_distance_km, is_remote, unique_locations, valid_points]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     if affiliations is not None:
@@ -632,7 +694,7 @@ def geo_dispersion(
         remote_mode=remote_mode,
         earth_radius_km=earth_radius_km,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 def chaperone_venue_index(
@@ -651,11 +713,23 @@ def chaperone_venue_index(
     year_col: str = Cols.YEAR,
     source_col: str = Cols.SOURCE_ID,
     position_col: str | None = Cols.AUTHOR_POSITION,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute Sekara et al. (2018) venue-level chaperone effect index $C(v)$ in Rust.
 
     Returns columns ``[source_id, n_new, n_chaperoned, n_established, observed_ratio,
     null_mean_ratio, null_std_ratio, chaperone_index, chaperoned_share, valid_shuffles]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     p_lf = _to_lazy(papers)
@@ -724,7 +798,7 @@ def chaperone_venue_index(
         strict_prior_year=strict_prior_year,
         eval_start_year=eval_start_year,
     )
-    return _to_df(tbl, {"venue_id": source_col})
+    return finalize_output(_to_df(tbl, {"venue_id": source_col}), output)
 
 
 __all__ = [

@@ -33,20 +33,31 @@ jobs:
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --find-interpreter
+          args: --release --out dist
           manylinux: auto
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-linux-${{ matrix.target }}
           path: dist
+          if-no-files-found: error
 
   macos:
     name: Build macOS wheel (${{ matrix.target }})
-    runs-on: macos-14
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        target: [aarch64, x86_64]
+        include:
+          # Native Apple Silicon runner; arm64 needs a macOS 11.0 floor.
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            deployment-target: "11.0"
+          # Native Intel runner; the macOS 15 SDK cannot target below 10.13.
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+            deployment-target: "10.13"
+    env:
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment-target }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -56,11 +67,12 @@ jobs:
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --find-interpreter
+          args: --release --out dist
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-macos-${{ matrix.target }}
           path: dist
+          if-no-files-found: error
 
   windows:
     name: Build Windows wheel (${{ matrix.target }})
@@ -78,11 +90,12 @@ jobs:
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --find-interpreter
+          args: --release --out dist
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-windows-${{ matrix.target }}
           path: dist
+          if-no-files-found: error
 
   sdist:
     name: Build source distribution
@@ -98,16 +111,23 @@ jobs:
         with:
           name: sdist
           path: dist
+          if-no-files-found: error
 
+  # Both publish jobs need only the build jobs, so a failure in one publish
+  # path can never skip the other (e.g. a PyPI OIDC error must not hide the
+  # GitHub Release).
   publish-pypi:
     name: Publish to PyPI (OIDC Trusted Publishing)
     runs-on: ubuntu-latest
     needs: [linux, macos, windows, sdist]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && !cancelled()
     environment:
       name: pypi
       url: https://pypi.org/p/scisci
     permissions:
+      contents: read
+      # Mandatory for Trusted Publishing; the publish action also uploads
+      # PEP 740 attestations by default when trusted publishing is used.
       id-token: write
     steps:
       - name: Download all release distributions
@@ -123,8 +143,15 @@ jobs:
   github-release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    needs: [linux, macos, windows, sdist, publish-pypi]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, macos, windows, sdist]
+    # always() keeps this job reachable regardless of the PyPI job; the
+    # per-need result checks still refuse to publish a release built from a
+    # failed wheel/sdist job.
+    if: >-
+      always() && !cancelled() &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
     permissions:
       contents: write
     steps:
@@ -133,8 +160,11 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: List release distributions
+        run: ls -l dist
       - name: Create GitHub Release with notes and artifacts
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: dist/*
+          fail_on_unmatched_files: true

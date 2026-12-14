@@ -20,6 +20,7 @@ import polars as pl
 from scisci._bridge import (
     Frame,
     IdInput,
+    OutputPath,
     _collect_columns,
     _extract_id_series,
     _get_core,
@@ -28,6 +29,7 @@ from scisci._bridge import (
     _schema_of,
     _to_df,
     _to_lazy,
+    finalize_output,
 )
 from scisci.schema import Cols
 
@@ -97,6 +99,7 @@ def disruption_index(
     cited_col: str = Cols.CITED_PAPER_ID,
     paper_col: str = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute disruption index variants ($CD$, $CD_t$, Bornmann $DI_l$, $DI_{\\text{nok}}$, $m$-index).
 
@@ -105,6 +108,17 @@ def disruption_index(
 
     Returns columns ``[paper_id, disruption, di_nok, d_disrupt, d_consolidate, m_index,
     ni, nj, nk]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     refs_df = _collect_columns(
@@ -150,7 +164,7 @@ def disruption_index(
         threshold_l=threshold_l,
         nk_threshold=nk_threshold,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 def disruption_nok(
@@ -165,10 +179,22 @@ def disruption_nok(
     cited_col: str = Cols.CITED_PAPER_ID,
     paper_col: str = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Fast standalone computation of no-$n_k$ disruption index ($DI_{\\text{nok}}$).
 
     Returns columns ``[paper_id, di_nok, ni, nj]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     refs_df = _collect_columns(
@@ -212,7 +238,7 @@ def disruption_nok(
         ref_window=ref_window,
         threshold_l=threshold_l,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 def multidimensional_impact(
@@ -226,12 +252,24 @@ def multidimensional_impact(
     cited_col: str = Cols.CITED_PAPER_ID,
     paper_col: str = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute Bu, Waltman & Huang (2021) multi-dimensional citation depth, breadth, and dependence.
 
     Returns columns ``[paper_id, citing_count, tr_citing, citation_depth, pcp_citing_gt0,
     citation_breadth, citing_components, normalized_citing_components, tr_cited,
     mean_shared_refs, citation_dependence, citation_independence]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     refs_df = _collect_columns(
@@ -274,7 +312,7 @@ def multidimensional_impact(
         cite_window=cite_window,
         ref_window=ref_window,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 def sleeping_beauty(
@@ -287,6 +325,7 @@ def sleeping_beauty(
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
     citing_year_col: str = Cols.CITING_YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute Ke et al. (2015) Sleeping Beauty coefficient ($B$) and awakening time/year.
 
@@ -294,6 +333,17 @@ def sleeping_beauty(
     citing years are joined lazily from ``papers``.
 
     Returns columns ``[paper_id, beauty_coefficient, awakening_time, awakening_year]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     p_df, cites_df = _collect_cited_with_citing_years(
@@ -312,7 +362,7 @@ def sleeping_beauty(
         cites_df["_citing_year"],
         null_if_uncited=null_if_uncited,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 def longterm_impact(
@@ -334,10 +384,22 @@ def longterm_impact(
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
     citing_year_col: str = Cols.CITING_YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Fit Wang, Song & Barabasi (2013) WSB long-term citation impact parameters.
 
     Returns columns ``[paper_id, wsb_lambda, wsb_mu, wsb_sigma, wsb_cinf, sse, converged]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     p_df, cites_df = _collect_cited_with_citing_years(
@@ -365,7 +427,7 @@ def longterm_impact(
         min_sigma=min_sigma,
         max_sigma=max_sigma,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 def netnormcite_index(
@@ -378,10 +440,22 @@ def netnormcite_index(
     cited_col: str = Cols.CITED_PAPER_ID,
     paper_col: str = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute Ke, Gates & Barabasi (2023) network-normalized citation index $C_{\\text{norm}}^T$.
 
     Returns columns ``[paper_id, year, cnorm]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     refs_df = _collect_columns(
@@ -415,7 +489,7 @@ def netnormcite_index(
         focus_paper_ids=focus_series,
         horizon_years=horizon_years,
     )
-    return _to_df(tbl, {"paper_id": paper_col, "year": year_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col, "year": year_col}), output)
 
 
 def field_citation_share(
@@ -431,11 +505,23 @@ def field_citation_share(
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
     year_col: str = Cols.YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute static or temporal field-to-field citation shares.
 
     Returns columns ``[source_field_id, target_field_id, share]`` (static) or
     ``[year, source_field_id, target_field_id, share]`` when ``papers`` is provided.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     pf_df = _collect_columns(
@@ -473,7 +559,7 @@ def field_citation_share(
         paper_ids=p_ids,
         pub_years=p_yrs,
     )
-    return _to_df(tbl, {"year": year_col})
+    return finalize_output(_to_df(tbl, {"year": year_col}), output)
 
 
 def field_citation_strength(
@@ -491,11 +577,23 @@ def field_citation_strength(
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
     year_col: str = Cols.YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute static or temporal field-to-field citation strengths.
 
     Returns columns ``[source_field_id, target_field_id, strength]`` (static) or
     ``[year, source_field_id, target_field_id, strength]`` (temporal).
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     pf_df = _collect_columns(
@@ -529,7 +627,7 @@ def field_citation_strength(
         norm_mode=norm_mode,
         temporal=temporal,
     )
-    return _to_df(tbl, {"year": year_col})
+    return finalize_output(_to_df(tbl, {"year": year_col}), output)
 
 
 def field_citation_distance(
@@ -546,11 +644,23 @@ def field_citation_distance(
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
     year_col: str = Cols.YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute static or temporal upper-triangular pairwise field citation distances.
 
     Returns columns ``[i_field_id, j_field_id, distance]`` (static) or
     ``[year, i_field_id, j_field_id, distance]`` when ``papers`` is provided.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     pf_df = _collect_columns(
@@ -589,7 +699,7 @@ def field_citation_distance(
         paper_ids=p_ids,
         pub_years=p_yrs,
     )
-    return _to_df(tbl, {"year": year_col})
+    return finalize_output(_to_df(tbl, {"year": year_col}), output)
 
 
 def rao_stirling_interdisciplinarity(
@@ -612,6 +722,7 @@ def rao_stirling_interdisciplinarity(
     dist_i_col: str = "i_field_id",
     dist_j_col: str = "j_field_id",
     dist_col: str = "distance",
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute static or temporal Rao-Stirling interdisciplinarity (Stirling 2007; Gates 2019).
 
@@ -620,6 +731,17 @@ def rao_stirling_interdisciplinarity(
     (e.g., from :func:`field_citation_distance`).
 
     Returns columns ``[paper_id, rao_stirling]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     pf_df = _collect_columns(
@@ -690,7 +812,7 @@ def rao_stirling_interdisciplinarity(
         dist_j_field_ids=dist_j,
         dist_values=dist_v,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 def field_citation_rate(
@@ -708,6 +830,7 @@ def field_citation_rate(
     paper_col: str = Cols.PAPER_ID,
     jcr_col: str = "jcr",
     year_col: str = Cols.YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute Hutchins et al. (2016) 2-hop co-citation Field Citation Rate (FCR).
 
@@ -715,6 +838,17 @@ def field_citation_rate(
     ``"jcr"``, falling back automatically to ``"jcr2"`` or ``"impact_factor"``).
 
     Returns columns ``[paper_id, fcr, citing_count, cocited_count, cocitation_incidences]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     refs_df = _collect_columns(
@@ -784,7 +918,7 @@ def field_citation_rate(
         fallback_own_jcr=fallback_own_jcr,
         include_focal_paper=include_focal_paper,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 def article_citation_rate(
@@ -795,10 +929,22 @@ def article_citation_rate(
     paper_col: str = Cols.PAPER_ID,
     citation_col: str = "citation_count",
     year_col: str = Cols.YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute annualized Article Citation Rate ``ACR(p) = C(p) / (eval_year - year_p)``.
 
     Returns columns ``[paper_id, acr]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     p_schema = _schema_of(papers)
@@ -822,7 +968,7 @@ def article_citation_rate(
         eval_year=eval_year,
         min_age_years=min_age_years,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 def relative_citation_ratio(
@@ -839,6 +985,7 @@ def relative_citation_ratio(
     acr_col: str = "acr",
     fcr_col: str = "fcr",
     year_col: str = Cols.YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute Hutchins et al. (2016) calibrated ECR and Relative Citation Ratio (RCR) in Rust.
 
@@ -846,6 +993,17 @@ def relative_citation_ratio(
     separate ``acr`` / ``fcr`` frames on ``paper_col``.
 
     Returns columns ``[paper_id, ecr, rcr]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if benchmark_paper_ids is not None and benchmark_col is not None:
         raise ValueError("Specify at most one of 'benchmark_paper_ids' or 'benchmark_col'")
@@ -917,7 +1075,7 @@ def relative_citation_ratio(
         num_bins=num_bins,
         calibrate_median=calibrate_median,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 __all__ = [

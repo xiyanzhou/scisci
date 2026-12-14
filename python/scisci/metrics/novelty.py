@@ -16,12 +16,14 @@ import polars as pl
 from scisci._bridge import (
     Frame,
     IdInput,
+    OutputPath,
     _extract_id_series,
     _get_core,
     _require_columns,
     _schema_of,
     _to_df,
     _to_lazy,
+    finalize_output,
 )
 from scisci.schema import Cols, SchemaValidationError
 
@@ -151,6 +153,7 @@ def novelty_conventionality(
     paper_col: str = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     source_col: str = Cols.SOURCE_ID,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute Uzzi et al. (2013) atypicality novelty (10th pct) and conventionality (median) z-scores.
 
@@ -161,6 +164,17 @@ def novelty_conventionality(
       ``cited_source_id`` (or ``source_id``).
 
     Returns columns ``[paper_id, atyp_10pct_z, atyp_median_z, atyp_pairs]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     refs_lf = _to_lazy(paper_refs)
@@ -294,7 +308,7 @@ def novelty_conventionality(
         seed=seed,
         ddof=ddof,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 def analytical_commonness(
@@ -312,6 +326,7 @@ def analytical_commonness(
     paper_col: str = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     item_col: str = Cols.SOURCE_ID,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute Lee, Walsh & Wang (2015) analytical PMI commonness and novelty.
 
@@ -321,6 +336,17 @@ def analytical_commonness(
 
     Returns columns ``[paper_id, commonness_p10, commonness_median, commonness_min,
     novelty_p10, novelty_median, valid_pairs]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df = _prepare_novelty_item_edges(
@@ -353,7 +379,7 @@ def analytical_commonness(
         baseline=baseline,
         include_self_pairs=include_self_pairs,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 def recombination_novelty(
@@ -372,12 +398,24 @@ def recombination_novelty(
     paper_col: str = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     item_col: str = Cols.SOURCE_ID,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute Wang et al. (2017) & Lin et al. (2022) first-time recombination novelty.
 
     Returns columns ``[paper_id, wang_novelty, new_combination_share,
     mean_new_combination_distance, max_new_combination_distance,
     new_combination_count, total_combination_count]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     df = _prepare_novelty_item_edges(
@@ -411,7 +449,7 @@ def recombination_novelty(
         require_known_items=require_known_items,
         min_prior_years=min_prior_years,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 __all__ = [

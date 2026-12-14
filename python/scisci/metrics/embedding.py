@@ -17,10 +17,13 @@ import polars as pl
 from scisci._bridge import (
     Frame,
     IdInput,
+    OutputPath,
     _collect_columns,
     _extract_id_series,
     _get_core,
+    _parse_vector_column,
     _to_df,
+    finalize_output,
 )
 from scisci.schema import Cols
 
@@ -38,10 +41,22 @@ def embedding_novelty(
     cited_col: str = Cols.CITED_PAPER_ID,
     paper_col: str = Cols.PAPER_ID,
     embedding_col: str = Cols.EMBEDDING,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute Shibayama et al. (2021) embedding novelty over pairwise referenced vectors.
 
     Returns columns ``[paper_id, mean, max, p90, p95, median, std, valid_ref_count]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     refs_df = _collect_columns(
@@ -50,11 +65,14 @@ def embedding_novelty(
         non_null=[citing_col, cited_col],
         table_name="paper_refs",
     )
-    emb_df = _collect_columns(
-        paper_embeddings,
-        [paper_col, embedding_col],
-        non_null=[paper_col],
-        table_name="paper_embeddings",
+    emb_df = _parse_vector_column(
+        _collect_columns(
+            paper_embeddings,
+            [paper_col, embedding_col],
+            non_null=[paper_col],
+            table_name="paper_embeddings",
+        ),
+        embedding_col,
     )
     id_dtype = emb_df[paper_col].dtype if emb_df.height > 0 else refs_df[citing_col].dtype
     focus_series = (
@@ -78,7 +96,7 @@ def embedding_novelty(
         seed=seed,
         ddof=ddof,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 def semantic_reference_distance(
@@ -90,10 +108,22 @@ def semantic_reference_distance(
     cited_col: str = Cols.CITED_PAPER_ID,
     paper_col: str = Cols.PAPER_ID,
     embedding_col: str = Cols.EMBEDDING,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute focal-to-reference semantic centroid and mean pairwise cosine distance.
 
     Returns columns ``[paper_id, ref_centroid_distance, mean_ref_distance, valid_ref_count]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     refs_df = _collect_columns(
@@ -102,11 +132,14 @@ def semantic_reference_distance(
         non_null=[citing_col, cited_col],
         table_name="paper_refs",
     )
-    emb_df = _collect_columns(
-        paper_embeddings,
-        [paper_col, embedding_col],
-        non_null=[paper_col],
-        table_name="paper_embeddings",
+    emb_df = _parse_vector_column(
+        _collect_columns(
+            paper_embeddings,
+            [paper_col, embedding_col],
+            non_null=[paper_col],
+            table_name="paper_embeddings",
+        ),
+        embedding_col,
     )
     id_dtype = emb_df[paper_col].dtype if emb_df.height > 0 else refs_df[citing_col].dtype
     focus_series = (
@@ -126,7 +159,7 @@ def semantic_reference_distance(
         emb_df[embedding_col],
         focus_paper_ids=focus_series,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 def semantic_disruption(
@@ -142,12 +175,24 @@ def semantic_disruption(
     paper_col: str = Cols.PAPER_ID,
     embedding_col: str = Cols.EMBEDDING,
     year_col: str = Cols.YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute semantic disruption, centroid shifts, and citing semantic dispersion.
 
     Returns columns ``[paper_id, ref_centroid_distance, mean_ref_distance,
     cite_centroid_distance, cite_ref_centroid_distance, semantic_disruption,
     citing_semantic_dispersion, valid_ref_count, valid_cite_count]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     refs_df = _collect_columns(
@@ -156,11 +201,14 @@ def semantic_disruption(
         non_null=[citing_col, cited_col],
         table_name="paper_refs",
     )
-    emb_df = _collect_columns(
-        paper_embeddings,
-        [paper_col, embedding_col],
-        non_null=[paper_col],
-        table_name="paper_embeddings",
+    emb_df = _parse_vector_column(
+        _collect_columns(
+            paper_embeddings,
+            [paper_col, embedding_col],
+            non_null=[paper_col],
+            table_name="paper_embeddings",
+        ),
+        embedding_col,
     )
 
     p_ids: pl.Series | None = None
@@ -197,7 +245,7 @@ def semantic_disruption(
         cite_window=cite_window,
         ref_window=ref_window,
     )
-    return _to_df(tbl, {"paper_id": paper_col})
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
 
 
 def semantic_career_pivot(
@@ -212,11 +260,23 @@ def semantic_career_pivot(
     paper_col: str = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     embedding_col: str = Cols.EMBEDDING,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Compute sliding-window semantic career pivot trajectories across authors.
 
     Returns columns ``[author_id, paper_id, year, pivot_distance, cosine_similarity,
     prior_valid_count]``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     pa_df = _collect_columns(
@@ -231,11 +291,14 @@ def semantic_career_pivot(
         non_null=[paper_col],
         table_name="papers",
     )
-    emb_df = _collect_columns(
-        paper_embeddings,
-        [paper_col, embedding_col],
-        non_null=[paper_col],
-        table_name="paper_embeddings",
+    emb_df = _parse_vector_column(
+        _collect_columns(
+            paper_embeddings,
+            [paper_col, embedding_col],
+            non_null=[paper_col],
+            table_name="paper_embeddings",
+        ),
+        embedding_col,
     )
     tbl = core.semantic_career_pivot(
         pa_df[author_col],
@@ -248,7 +311,7 @@ def semantic_career_pivot(
         year_window=year_window,
         strict_prior_year=strict_prior_year,
     )
-    return _to_df(tbl, {"author_id": author_col, "paper_id": paper_col, "year": year_col})
+    return finalize_output(_to_df(tbl, {"author_id": author_col, "paper_id": paper_col, "year": year_col}), output)
 
 
 __all__ = [

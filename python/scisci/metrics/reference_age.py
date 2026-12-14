@@ -18,6 +18,7 @@ from typing import Literal
 
 import polars as pl
 
+from scisci.io.tabular import OutputPath
 from scisci.metrics._polars import (
     Frame,
     _over,
@@ -48,6 +49,7 @@ def reference_age_stats(
     cited_year_col: str = Cols.CITED_YEAR,
     paper_col: str = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
+    output: OutputPath | None = None,
 ) -> Frame:
     """Compute per-paper reference age statistics and Price Index.
 
@@ -90,6 +92,17 @@ def reference_age_stats(
     include_hotspot:
         When ``True``, appends boolean column ``is_hotspot`` evaluated within each
         publication-year cohort (when ``papers`` is provided) or globally.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if price_window < 0:
         raise ValueError(f"price_window must be >= 0, got {price_window}")
@@ -266,7 +279,7 @@ def reference_age_stats(
         )
         out_cols.append(pl.col("is_hotspot"))
 
-    return _preserve_frame_type(out.select(out_cols), paper_refs, papers)
+    return _preserve_frame_type(out.select(out_cols), paper_refs, papers, output=output)
 
 
 __all__ = [

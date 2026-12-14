@@ -7,40 +7,47 @@ from typing import Any, TypeAlias
 
 import polars as pl
 
+from scisci.io.tabular import OutputPath, TableInput, finalize_output, is_table_source, scan_table
 from scisci.schema import Cols, SchemaValidationError
 
-Frame: TypeAlias = pl.LazyFrame | pl.DataFrame
+#: Any accepted table argument: files/globs/directories/paths, Arrow/pandas tables, or Polars frames.
+Frame: TypeAlias = TableInput
 
 
 def _to_lazy(frame: Frame) -> pl.LazyFrame:
-    """Convert a Polars ``DataFrame`` or ``LazyFrame`` to a ``LazyFrame``."""
+    """Resolve any table input (path/glob/directory/Arrow/pandas/frame) to a ``LazyFrame``."""
     if isinstance(frame, pl.LazyFrame):
         return frame
     if isinstance(frame, pl.DataFrame):
         return frame.lazy()
-    raise TypeError(
-        f"Expected polars.LazyFrame or polars.DataFrame, got {type(frame).__name__!r}"
-    )
+    return scan_table(frame)
 
 
 def _preserve_frame_type(
     result: pl.LazyFrame,
     *inputs: Frame | None,
+    output: OutputPath | None = None,
 ) -> Frame:
-    """Preserve laziness across inputs: return LazyFrame if any input is lazy, else stream-collect."""
+    """Return a lazy result when any input is lazy, else stream-collect (and write ``output``).
+
+    Laziness rule: a ``polars.LazyFrame`` input keeps the result lazy (the output file is
+    still written eagerly when ``output`` is given); every other input form — ``DataFrame``,
+    PyArrow/pandas table, file path, glob, directory, or list of paths — yields an eager
+    ``polars.DataFrame`` collected with the streaming engine.
+    """
     if any(isinstance(inp, pl.LazyFrame) for inp in inputs):
-        return result
-    return result.collect(engine="streaming")
+        return finalize_output(result, output)
+    return finalize_output(result.collect(engine="streaming"), output)
 
 
 def _require_columns(
-    lf: pl.LazyFrame,
+    frame: Frame,
     required: Iterable[str],
     *,
     table_name: str,
 ) -> pl.Schema:
-    """Validate that ``lf`` contains all ``required`` columns and return its schema."""
-    schema = lf.collect_schema()
+    """Validate that ``frame`` contains all ``required`` columns and return its schema."""
+    schema = _to_lazy(frame).collect_schema()
     names = set(schema.names())
     missing = [col for col in required if col not in names]
     if missing:
@@ -92,8 +99,15 @@ def _focus_ids_lazy(
     id_dtype: pl.DataType,
     col_name: str,
 ) -> pl.LazyFrame:
-    """Normalize a focus-ID collection/Series/Frame into a deduplicated 1-column ``LazyFrame``."""
-    if isinstance(focus_ids, (pl.LazyFrame, pl.DataFrame)):
+    """Normalize a focus-ID collection/Series/table into a deduplicated 1-column ``LazyFrame``."""
+    if isinstance(focus_ids, pl.Series):
+        return (
+            pl.DataFrame({col_name: focus_ids.cast(id_dtype)})
+            .lazy()
+            .filter(pl.col(col_name).is_not_null())
+            .unique()
+        )
+    if isinstance(focus_ids, (pl.LazyFrame, pl.DataFrame)) or is_table_source(focus_ids):
         lf = _to_lazy(focus_ids)
         schema = lf.collect_schema()
         if not schema:
@@ -101,13 +115,6 @@ def _focus_ids_lazy(
         src_col = col_name if col_name in schema else schema.names()[0]
         return (
             lf.select(pl.col(src_col).cast(id_dtype).alias(col_name))
-            .filter(pl.col(col_name).is_not_null())
-            .unique()
-        )
-    if isinstance(focus_ids, pl.Series):
-        return (
-            pl.DataFrame({col_name: focus_ids.cast(id_dtype)})
-            .lazy()
             .filter(pl.col(col_name).is_not_null())
             .unique()
         )

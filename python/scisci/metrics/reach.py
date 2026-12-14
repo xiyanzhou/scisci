@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 import polars as pl
 
+from scisci.io.tabular import OutputPath
 from scisci.metrics._polars import (
     Frame,
     _focus_ids_lazy,
@@ -54,6 +55,7 @@ def field_diversity(
     paper_col: str = Cols.PAPER_ID,
     field_col: str = Cols.FIELD_ID,
     year_col: str = Cols.YEAR,
+    output: OutputPath | None = None,
 ) -> Frame:
     """Compute reference-side interdisciplinarity or citing-side Broad Impact / Citation Reach.
 
@@ -104,6 +106,17 @@ def field_diversity(
         and year columns are absent from ``paper_refs``.
     cite_window:
         Optional inclusive ``(min_lag, max_lag)`` filter on ``citing_year - cited_year``.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if direction not in _VALID_DIRECTIONS:
         raise ValueError(
@@ -376,6 +389,7 @@ def field_diversity(
         paper_fields,
         papers,
         focus_paper_ids if isinstance(focus_paper_ids, (pl.LazyFrame, pl.DataFrame)) else None,
+        output=output,
     )
 
 

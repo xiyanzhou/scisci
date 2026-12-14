@@ -1,0 +1,409 @@
+"""Direct tabular file and DataFrame input/output for ``scisci``.
+
+Every ``scisci`` metric and network function accepts a *table input*: a file path
+(Parquet, Arrow IPC/Feather, CSV, TSV, NDJSON/JSONL, optionally gzip-compressed text),
+a glob pattern, a directory, a list of paths, a :class:`polars.DataFrame` or
+:class:`polars.LazyFrame`, a :class:`pyarrow.Table` or :class:`pyarrow.dataset.Dataset`,
+or any pandas / Arrow C stream / DataFrame-interchange table. Results can be written
+straight to disk with an ``output=`` path whose suffix selects the file format.
+"""
+
+from __future__ import annotations
+
+import glob as _glob
+import gzip
+import os
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, Literal, TypeAlias, TypeVar, cast
+
+import polars as pl
+import pyarrow as pa
+import pyarrow.dataset as pa_ds
+
+PathLikeStr: TypeAlias = str | os.PathLike[str]
+OutputPath: TypeAlias = str | os.PathLike[str]
+TableInput: TypeAlias = pl.LazyFrame | pl.DataFrame | PathLikeStr | Sequence[PathLikeStr] | Any
+
+TabularFormat = Literal["parquet", "ipc", "csv", "tsv", "ndjson"]
+
+T = TypeVar("T")
+
+_FORMAT_SUFFIXES: tuple[tuple[str, TabularFormat], ...] = (
+    (".ndjson.gz", "ndjson"),
+    (".jsonl.gz", "ndjson"),
+    (".tsv.gz", "tsv"),
+    (".csv.gz", "csv"),
+    (".parquet", "parquet"),
+    (".feather", "ipc"),
+    (".ndjson", "ndjson"),
+    (".arrow", "ipc"),
+    (".jsonl", "ndjson"),
+    (".ipc", "ipc"),
+    (".tsv", "tsv"),
+    (".tab", "tsv"),
+    (".csv", "csv"),
+    (".txt", "csv"),
+    (".pq", "parquet"),
+)
+
+_SUPPORTED_INPUT_MESSAGE = (
+    "file paths (.parquet, .csv, .tsv, .ipc/.arrow/.feather, .ndjson/.jsonl, optionally "
+    ".gz for text formats), globs, directories, lists of paths, polars.DataFrame, "
+    "polars.LazyFrame, pyarrow.Table, pyarrow.dataset.Dataset, or pandas / Arrow C stream / "
+    "DataFrame-interchange tables"
+)
+
+_CSV_INFER_SCHEMA_LENGTH = 10_000
+
+
+def _detect_format(path: str) -> TabularFormat | None:
+    """Return the tabular format implied by the suffix of ``path`` (``None`` if unknown)."""
+    lower = path.lower()
+    for suffix, fmt in _FORMAT_SUFFIXES:
+        if lower.endswith(suffix):
+            return fmt
+    return None
+
+
+def _has_glob(path: str) -> bool:
+    return any(ch in path for ch in "*?[")
+
+
+def _is_path_sequence(value: Any) -> bool:
+    """Return ``True`` for a non-empty list/tuple of ``str`` / ``PathLike`` (never ``str``)."""
+    return (
+        isinstance(value, Sequence)
+        and not isinstance(value, (str, bytes, bytearray))
+        and len(value) > 0
+        and all(isinstance(item, (str, os.PathLike)) for item in value)
+    )
+
+
+def _list_directory(directory: str) -> list[str]:
+    return sorted(
+        str(child)
+        for child in Path(directory).rglob("*")
+        if child.is_file() and not child.name.startswith(".")
+    )
+
+
+def _resolve_files(items: Sequence[PathLikeStr]) -> tuple[TabularFormat, list[str]]:
+    """Expand paths, globs, and directories into a homogeneous list of data files."""
+    entries: list[tuple[str, TabularFormat | None, bool]] = []
+    for item in items:
+        raw = os.fspath(item)
+        if os.path.isdir(raw):
+            found = _list_directory(raw)
+            if not found:
+                raise FileNotFoundError(f"Directory '{raw}' contains no files")
+            entries.extend((f, _detect_format(f), False) for f in found)
+        elif os.path.exists(raw):
+            entries.append((raw, _detect_format(raw), True))
+        elif _has_glob(raw):
+            matches = sorted(
+                m
+                for m in _glob.glob(raw, recursive=True)
+                if os.path.isfile(m) and not os.path.basename(m).startswith(".")
+            )
+            if not matches:
+                raise FileNotFoundError(f"No files match pattern '{raw}'")
+            entries.extend((m, _detect_format(m), False) for m in matches)
+        else:
+            raise FileNotFoundError(f"Table file or directory does not exist: '{raw}'")
+
+    fmt: TabularFormat | None = next((f for _, f, _ in entries if f is not None), None)
+    if fmt is None:
+        sample = entries[0][0] if entries else "<empty>"
+        supported = sorted({suffix for suffix, _ in _FORMAT_SUFFIXES})
+        raise ValueError(
+            f"Cannot infer tabular format from {sample!r}; supported extensions: {supported}"
+        )
+
+    files: list[str] = []
+    for path, entry_fmt, explicit in entries:
+        if entry_fmt == fmt:
+            files.append(path)
+        elif explicit:
+            supported = sorted({suffix for suffix, _ in _FORMAT_SUFFIXES})
+            if entry_fmt is None:
+                raise ValueError(
+                    f"Unsupported table file extension for {path!r}; supported: {supported}"
+                )
+            raise ValueError(
+                f"Cannot mix tabular formats in one input ({fmt!r} and {entry_fmt!r}): {path!r}"
+            )
+    return fmt, files
+
+
+def _scan_files(items: Sequence[PathLikeStr]) -> pl.LazyFrame:
+    fmt, files = _resolve_files(items)
+    target: Any = files[0] if len(files) == 1 else files
+    if fmt == "parquet":
+        return pl.scan_parquet(target)
+    if fmt == "ipc":
+        return pl.scan_ipc(target)
+    if fmt == "ndjson":
+        return pl.scan_ndjson(target)
+    if fmt == "tsv":
+        return pl.scan_csv(
+            target,
+            separator="\t",
+            try_parse_dates=False,
+            infer_schema_length=_CSV_INFER_SCHEMA_LENGTH,
+        )
+    return pl.scan_csv(
+        target,
+        try_parse_dates=False,
+        infer_schema_length=_CSV_INFER_SCHEMA_LENGTH,
+    )
+
+
+def is_table_source(obj: Any) -> bool:
+    """Return ``True`` if ``obj`` is a single table source (as opposed to a list of IDs).
+
+    Strings and path-likes are treated as file paths; Python lists, tuples, and sets
+    (including lists of ID strings) and :class:`polars.Series` are *not* table sources.
+    """
+    if isinstance(obj, (pl.Series, list, tuple, set, frozenset, dict, bytes, bytearray)):
+        return False
+    if isinstance(obj, (pl.DataFrame, pl.LazyFrame, str, os.PathLike)):
+        return True
+    if isinstance(obj, (pa.Table, pa.RecordBatch, pa_ds.Dataset)):
+        return True
+    if type(obj).__name__ == "TableSpec" and hasattr(obj, "scan"):
+        return True
+    return (
+        type(obj).__module__.startswith("pandas")
+        or hasattr(obj, "__arrow_c_stream__")
+        or hasattr(obj, "__dataframe__")
+    )
+
+
+def scan_table(source: TableInput) -> pl.LazyFrame:
+    """Return ``source`` as a :class:`polars.LazyFrame` without reading rows eagerly.
+
+    Accepts file paths (format detected from the suffix: ``.parquet``/``.pq``,
+    ``.csv``/``.txt``, ``.tsv``/``.tab``, ``.ipc``/``.arrow``/``.feather``,
+    ``.ndjson``/``.jsonl``; ``.gz`` for the text formats), glob patterns, directories,
+    sequences of paths, ``polars.DataFrame``/``LazyFrame``, ``pyarrow.Table``,
+    ``pyarrow.dataset.Dataset``, ``scisci.TableSpec``, and pandas / Arrow C stream /
+    DataFrame-interchange tables.
+
+    Raises
+    ------
+    FileNotFoundError
+        If a path, directory, or glob matches nothing.
+    ValueError
+        If a file extension is unsupported or formats are mixed.
+    TypeError
+        If ``source`` is of an unsupported type.
+    """
+    if isinstance(source, pl.LazyFrame):
+        return source
+    if isinstance(source, pl.DataFrame):
+        return source.lazy()
+    if isinstance(source, (str, os.PathLike)):
+        return _scan_files([source])
+    if _is_path_sequence(source):
+        return _scan_files(source)
+    if isinstance(source, pa.Table):
+        return _arrow_to_lazy(source)
+    if isinstance(source, pa.RecordBatch):
+        return _arrow_to_lazy(pa.Table.from_batches([source]))
+    if isinstance(source, pa_ds.Dataset):
+        return pl.scan_pyarrow_dataset(source)
+    if type(source).__name__ == "TableSpec" and hasattr(source, "scan"):
+        return cast("pl.LazyFrame", source.scan())
+    if type(source).__module__.startswith("pandas"):
+        return pl.from_pandas(source).lazy()
+    if hasattr(source, "__arrow_c_stream__") and not isinstance(source, pl.Series):
+        return pl.DataFrame(source).lazy()
+    if hasattr(source, "__dataframe__"):
+        return pl.from_dataframe(source).lazy()
+    raise TypeError(
+        f"Unsupported table input of type {type(source).__name__!r}. "
+        f"Expected one of: {_SUPPORTED_INPUT_MESSAGE}."
+    )
+
+
+def _arrow_to_lazy(table: pa.Table) -> pl.LazyFrame:
+    out = pl.from_arrow(table)
+    if not isinstance(out, pl.DataFrame):  # pragma: no cover - Table always yields a DataFrame
+        out = out.to_frame()
+    return out.lazy()
+
+
+def read_table(source: TableInput, *, columns: Sequence[str] | None = None) -> pl.DataFrame:
+    """Read ``source`` into an eager :class:`polars.DataFrame` using the streaming engine.
+
+    ``columns`` optionally projects (and orders) a subset of columns before collecting,
+    so only those columns are read from Parquet/IPC/CSV sources.
+    """
+    lf = scan_table(source)
+    if columns is not None:
+        lf = lf.select([pl.col(c) for c in columns])
+    return lf.collect(engine="streaming")
+
+
+def _stringify_nested(df: pl.DataFrame) -> pl.DataFrame:
+    """Serialize ``List`` / ``Array`` / ``Struct`` columns to JSON strings for text formats."""
+    exprs: list[pl.Expr] = []
+    for name, dtype in df.schema.items():
+        if isinstance(dtype, (pl.List, pl.Array, pl.Struct)):
+            col = pl.col(name)
+            encoded = (
+                pl.struct(col.alias("_"))
+                .struct.json_encode()
+                .str.strip_prefix('{"_":')
+                .str.strip_suffix("}")
+            )
+            exprs.append(
+                pl.when(col.is_null())
+                .then(pl.lit(None, dtype=pl.String))
+                .otherwise(encoded)
+                .alias(name)
+            )
+    return df.with_columns(exprs) if exprs else df
+
+
+def _write_text(df: pl.DataFrame, path: Path, *, separator: str, gzipped: bool) -> None:
+    df = _stringify_nested(df)
+    if gzipped:
+        with gzip.open(path, "wb") as fh:
+            df.write_csv(fh, separator=separator)  # type: ignore[arg-type]
+    else:
+        df.write_csv(path, separator=separator)
+
+
+def write_table(frame: pl.DataFrame | pl.LazyFrame, output: OutputPath) -> pl.DataFrame:
+    """Write ``frame`` to ``output`` (format chosen by suffix) and return the collected frame.
+
+    Supported suffixes: ``.parquet``/``.pq``, ``.csv``/``.csv.gz``, ``.tsv``/``.tsv.gz``/
+    ``.tab``, ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl`` (and ``.gz`` variants).
+    Nested ``List``/``Array``/``Struct`` columns are written as JSON strings in CSV/TSV.
+    Missing parent directories are created.
+    """
+    df = frame.collect(engine="streaming") if isinstance(frame, pl.LazyFrame) else frame
+    path = Path(os.fspath(output))
+    lower = path.name.lower()
+    fmt = _detect_format(lower)
+    if fmt is None:
+        supported = sorted({suffix for suffix, _ in _FORMAT_SUFFIXES})
+        raise ValueError(
+            f"Cannot infer output format from {os.fspath(output)!r}; supported extensions: "
+            f"{supported}"
+        )
+    parent = path.parent
+    if str(parent) not in ("", "."):
+        parent.mkdir(parents=True, exist_ok=True)
+
+    gzipped = lower.endswith(".gz")
+    if fmt == "parquet":
+        df.write_parquet(path)
+    elif fmt == "ipc":
+        df.write_ipc(path)
+    elif fmt == "csv":
+        _write_text(df, path, separator=",", gzipped=gzipped)
+    elif fmt == "tsv":
+        _write_text(df, path, separator="\t", gzipped=gzipped)
+    elif gzipped:
+        with gzip.open(path, "wb") as fh:
+            df.write_ndjson(fh)  # type: ignore[arg-type]
+    else:
+        df.write_ndjson(path)
+    return df
+
+
+def _suffixed_output(output: OutputPath, label: str) -> Path:
+    """Return ``output`` with ``label`` inserted before its data-file suffix.
+
+    ``result.parquet`` + ``"authors"`` becomes ``result.authors.parquet``; recognized suffixes
+    are preserved verbatim, including `.gz` text variants.
+    """
+    path = Path(os.fspath(output))
+    lower = path.name.lower()
+    for suffix, _ in _FORMAT_SUFFIXES:
+        if lower.endswith(suffix):
+            stem = path.name[: len(path.name) - len(suffix)]
+            ext = path.name[len(path.name) - len(suffix) :]
+            return path.with_name(f"{stem}.{label}{ext}")
+    supported = sorted({suffix for suffix, _ in _FORMAT_SUFFIXES})
+    raise ValueError(
+        f"Cannot infer output format from {os.fspath(output)!r}; supported extensions: "
+        f"{supported}"
+    )
+
+
+def _frame_components(result: Any) -> list[tuple[str, pl.DataFrame | pl.LazyFrame]]:
+    """Return the named frame fields of a ``NamedTuple`` result, in declaration order."""
+    fields = getattr(result, "_fields", None)
+    if not fields:
+        return []
+    components: list[tuple[str, pl.DataFrame | pl.LazyFrame]] = []
+    for name in fields:
+        value = getattr(result, str(name), None)
+        if isinstance(value, (pl.DataFrame, pl.LazyFrame)):
+            components.append((str(name), value))
+    return components
+
+
+def finalize_output(result: T, output: OutputPath | None = None) -> T:
+    """Write the tabular part of ``result`` to ``output`` (if given) and return ``result``.
+
+    Handles:
+
+    - ``DataFrame``: written and returned unchanged.
+    - ``LazyFrame``: written eagerly and returned re-wrapped as a ``LazyFrame`` over the
+      written data, so lazy callers keep a lazy result.
+    - ``(frame, meta)`` tuples: the frame is written, the tuple is returned unchanged.
+    - ``NamedTuple`` results such as
+      :class:`~scisci.metrics.author.HotStreakResult` with several frame fields: the first
+      (primary) table is written to ``output`` itself, and each subsequent table is written
+      beside it with its field name inserted before the suffix (for example
+      ``streaks.parquet`` plus ``streaks.authors.parquet`` for a primary output of
+      ``streaks.parquet``).
+    - Objects exposing a ``summary`` or ``author_summary`` DataFrame.
+
+    ``output`` is ignored for any other result type.
+    """
+    if output is None:
+        return result
+    if isinstance(result, pl.DataFrame):
+        write_table(result, output)
+        return result
+    if isinstance(result, pl.LazyFrame):
+        return cast("T", write_table(result, output).lazy())
+    components = _frame_components(result)
+    if components:
+        for index, (label, frame) in enumerate(components):
+            write_table(frame, output if index == 0 else _suffixed_output(output, label))
+        return result
+    if (
+        isinstance(result, tuple)
+        and len(result) == 2
+        and isinstance(result[0], (pl.DataFrame, pl.LazyFrame))
+    ):
+        write_table(result[0], output)
+        return result
+    summary = getattr(result, "summary", None)
+    if isinstance(summary, pl.DataFrame):
+        write_table(summary, output)
+        return result
+    author_summary = getattr(result, "author_summary", None)
+    if isinstance(author_summary, pl.DataFrame):
+        write_table(author_summary, output)
+        return result
+    return result
+
+
+__all__ = [
+    "OutputPath",
+    "PathLikeStr",
+    "TableInput",
+    "finalize_output",
+    "is_table_source",
+    "read_table",
+    "scan_table",
+    "write_table",
+]

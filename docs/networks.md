@@ -1,136 +1,100 @@
-# Networks & Graph Topology Reference
+# Networks
 
-`scisci` implements all network constructors, sparse matrix normalizers, spectral centrality solvers, community detectors, and structural topology algorithms in pure Rust (`crates/scisci-core/src/graph/`, `#![deny(unsafe_code)]`) over flat `u32` CSR/CSC arrays, bridged zero-copy into Python via Arrow (`scisci._core`). Trajectory edge lists compile directly in streaming Polars.
+A citation table and an authorship table already describe a graph; the builders just make the edges explicit. Most builders emit a tidy edge list with `source`, `target`, and `weight` (plus `year` when you ask for temporal slices), and the analyzers read those names by default, so the output drops into any analyzer without a rename. `citation_network` is the exception: it keeps your own citing and cited column names.
 
----
+## How a call looks
 
-## 1. Core Sparse Graph Primitives (`graph::csr`)
+```python
+import scisci
 
-| Type | Layout | Key Operations |
-| :--- | :--- | :--- |
-| `CsrGraph` | `offsets: Vec<u64>`, `targets: Vec<NodeId>` (`4 B/edge`, sorted & deduplicated) | `from_edges`, `from_rectangular_edges`, `transpose` ($O(V+E)$), `remove_self_loops`, `symmetrize`, `induced_subgraph`, `out_degrees`, `in_degrees`, `common_neighbors_count`, `to_weighted` |
-| `WeightedCsr` | `offsets: Vec<u64>`, `targets: Vec<NodeId>`, `weights: Vec<f64>` (`12 B/edge`, duplicate edges summed) | `from_edges`, `from_triplets`, `transpose`, `row_strengths`, `col_strengths`, `symmetrize_average` ($\frac{1}{2}(A+A^T)$), `threshold_network`, `eliminate_zeros`, `remove_diagonal`, `induced_subgraph` |
-| `BipartiteGraph` | Dual CSR + CSC (`rows_to_cols` + `cols_to_rows`) with optional aligned edge weights | `from_unweighted_edges`, `from_weighted_edges`, `row_neighbors`, `col_neighbors`, `row_degree`, `col_degree` |
+scisci.networks.coauthorship_network(
+    "data/paper_authors.parquet",
+    author_col="researcher_id",
+    paper_col="work_id",
+    weighting="newman",
+    output="out/coauthor_edges.parquet",
+)
+```
 
-Empty filtered inputs always return a valid empty `(0, 0)` CSR graph rather than raising shape errors (fixing legacy `pyscisci` `spsparse.coo_matrix()` `TypeError` crashes).
+Table arguments take the same inputs as the metrics: a path, a glob, a directory, a list of paths, a `pl.DataFrame`, a `pl.LazyFrame`, a `pyarrow.Table`, a `pyarrow.dataset.Dataset`, or a pandas table. `output=` writes the result and returns it, with the format taken from the suffix.
 
----
+## Building the graph
 
-## 2. Network Builders (`graph::projection`)
-
-All bipartite projections deduplicate input incidences, sort node indices deterministically, and suppress diagonal self-loops by default (`remove_diagonal: true`).
-
-### 2.1 Directed Citation Network (`citation_network`, `citation_subgraph`, `citation_network_temporal`)
-- Builds directed CSR `citing -> cited` from `paper_refs`.
-- **Self-loop & author self-citation filtering**:
-  - `remove_self_loops: bool = true` drops `(u, u)`.
-  - `remove_author_self_citations: bool = false` drops `(u, v)` whenever `has_intersection(authors(u), authors(v))` is true (using adaptive merge/gallop intersection on the `paper_authors` CSR).
-- **Focus constraints** (`CitationFocusConstraint` with optional `focus_nodes`):
-  - `Full`: retain all edges.
-  - `Induced`: retain `(u, v)` iff $u \in F \land v \in F$.
-  - `Citing`: retain `(u, v)` iff $u \in F$.
-  - `Cited`: retain `(u, v)` iff $v \in F$.
-  - `Ego`: retain `(u, v)` iff $u \in F \lor v \in F$.
-- **Temporal slicing**: `citation_network_temporal` partitions edges by citing paper publication year (`i16`, skipping `MISSING_YEAR`) into `Vec<TemporalCsrGraph>` sharing the global node space.
-
-### 2.2 Bipartite Projections (`coauthorship_network`, `cocitation_network`, `cociting_network`)
-Powered by work-balanced parallel Gustavson SpGEMM (`spgemm`, `project_rows`, `project_cols`) computing $W = B D B^T$ (or $B^T D B$) with:
-- **Bridge weighting (`ProjectionWeighting`)**:
-  - `Count` (default): $\omega(c) = 1$ (raw shared-bridge count).
-  - `NewmanFractional`: Newman (2001) fractional co-authorship $\omega(c) = 1 / (k_c - 1)$ for $k_c > 1$ (`0.0` for solo bridges).
-  - `InverseDegree`: $\omega(c) = 1 / k_c$ for $k_c > 0$.
-- **Hyper-bridge guard**: `max_bridge_degree: Option<usize>` skips ultra-high-degree bridges (e.g., 3,000-author consortia) to prevent dense clique blowup.
-- **Focus constraints (`FocusConstraint`)**:
-
-| `FocusConstraint` | `coauthorship_network` (`author × paper`) | `cocitation_network` (`cited × citing`) | `cociting_network` / bibliographic coupling (`cited × citing`) |
+| Function | What it computes | Key outputs | Tables you need |
 | :--- | :--- | :--- | :--- |
-| `Full` | All authors | All cited papers | All citing papers |
-| `Subset` | Induced subgraph on focus authors (`authors`) | Induced subgraph on focus cited papers (`cited`) | Induced subgraph on focus citing papers (`citing`) |
-| `Bridge` | All authors sharing focus authors' papers (`publications`) | All references of papers citing $\ge 1$ focus paper (`egocited`) | All papers sharing references with focus papers (`egociting`) |
-| `Ego` | 1-hop co-author ego network + 2nd-order ties between alters (`ego`) | 1-hop co-citation ego network + alter ties | 1-hop coupling ego network + alter ties |
-| `BridgeSubset` | Restrict bridges to focus papers | Restrict bridges to focus citing papers (`citing`) | Restrict bridges to focus cited papers (`cited`) |
+| `citation_network` | Directed citing-to-cited edges, with self-loops and author self-citations dropped on request. | your citing and cited columns, plus `year` when sliced | `paper_refs`, plus `papers` for slicing and `paper_authors` for self-citation removal |
+| `coauthorship_network` | Author pairs weighted by shared papers. `weighting="count"` counts papers, `"newman"` weights each paper by `1/(k-1)`, `"inverse_degree"` by `1/k`. | `source`, `target`, `weight`, plus `year` | `paper_authors`, plus `papers` for slicing |
+| `cocitation_network` | Links pairs of cited papers that appear in the same reference list; the weight is how many papers cite both. | `source`, `target`, `weight`, plus `year` | `paper_refs`, plus `papers` |
+| `cociting_network` | Links pairs of citing papers that share references (bibliographic coupling). | `source`, `target`, `weight`, plus `year` | `paper_refs`, plus `papers` |
+| `project_bipartite` | One-mode projection of any two-column table. `mode="rows"` projects across rows, `"cols"` across columns, and `"coauthorship"`, `"cocitation"`, `"cociting"` apply the matching projection. | `source`, `target`, `weight`, plus `year` | any edge table, plus a `years` table for slicing |
+| `trajectory_network` | Directed transitions between states in time order: an author moving between institutions, a paper changing topic. | `entity_col`, `state_col`, `next_state`, `next_time`; with `aggregate=True`, `source`, `target`, `weight` | ordered entity-time-state events |
 
-- **Temporal projections**: `coauthorship_network_temporal` (by paper year), `cocitation_network_temporal` (by citing year), and `cociting_network_temporal` (by citing year — fixing legacy `pyscisci` silently ignoring `temporal=True`) return `Vec<TemporalNetwork>` over the shared global node ID space.
+Pass `papers` with `year_col` and set `temporal=True` on any builder to get one edge list per year. `focus_paper_ids` and `focus_author_ids` restrict the graph to a neighbourhood; `focus_constraint` decides whether the neighbourhood is the full edge set, an induced subgraph, or an ego network.
 
-### 2.3 Career / Institutional Trajectory Network (Polars)
-Constructed lazily in Polars over `(author_id, year, affiliation_id)` (or any `(entity, time, state)` triple): drop nulls, sort by `(entity, time, state)`, collapse consecutive identical states per entity (preserving later returns to a prior institution), and emit directed transition edges `(entity, time, state, next_state, next_time)` (fixing legacy `pyscisci` `KeyError` tuple indexing).
+`trajectory_network` collapses consecutive identical states by default, so a stay of ten years in one place becomes a single node rather than ten self-transitions. Set `collapse_consecutive=False` to keep every observed state change.
 
----
+## Filtering and rescaling weights
 
-## 3. Backbone Extraction, Normalization & Thresholding (`graph::backbone`)
+Raw projections are dense. These three functions thin them out or make weights comparable before you measure anything.
 
-All operations run in $O(\text{nnz})$ time and $O(\text{nnz} + N)$ memory directly on `WeightedCsr` with zero dense matrix materialization.
+| Function | What it computes | Key outputs | Tables you need |
+| :--- | :--- | :--- | :--- |
+| `threshold_network` | Keeps edges with `weight > threshold`, or `>=` with `inclusive=True`. | `source`, `target`, `weight` | edge table |
+| `extract_multiscale_backbone` | Keeps edges that are statistically surprising given each node's other edge weights, using the disparity filter. | `source`, `target`, `weight` | edge table |
+| `schubert_glanzel_normalization` | Rescales weights against how often each endpoint appears, giving relative association strength. | `source`, `target`, `weight` | edge table |
 
-### 3.1 Multiscale Disparity Backbone (`extract_multiscale_backbone`)
-- **Citation**: Serrano, Boguñá & Vespignani (2009 *PNAS* 106:6483).
-- **Formula**: For positive weights $w_{ij} > 0$, row strength $s_i = \sum_j w_{ij}$, positive degree $k_i = |\{j : w_{ij} > 0\}|$, and normalized weight $p_{ij} = w_{ij} / s_i$:
-  $$\alpha_{ij} = (1 - p_{ij})^{k_i - 1} = \exp\!\big((k_i - 1) \ln(1 - p_{ij})\big) \qquad (k_i > 1)$$
-  Evaluated via `ln_1p` for numerical accuracy on high-degree hubs.
-- **Modes (`BackboneConfig`)**:
-  - `undirected = false` (default): keep $(i, j)$ iff $k_i > 1 \land \alpha_{ij} < \alpha$.
-  - `undirected = true` (Serrano 2009 undirected networks): keep $\{i, j\}$ iff $(k_i > 1 \land \alpha_{ij} < \alpha) \lor (k_j > 1 \land \alpha_{ji} < \alpha)$.
-  - `keep_degree1 = false` (optional `true` preserves pendant edges with $k = 1$).
-- **Legacy fixes**: Eliminates `pyscisci`'s duplicate implementations, 1-nnz `.squeeze()` crash, and un-summed COO duplicate degree inflation.
+`extract_multiscale_backbone` takes `alpha=0.05` by default; lower values keep fewer edges. For an undirected graph such as co-authorship, set `undirected=True`.
 
-### 3.2 Schubert-Glänzel Normalization (`schubert_glanzel_normalization`)
-- **Citation**: Schubert & Glänzel (2006 *Scientometrics* 69:409).
-- **Formula**: With row sums $r_i$, column sums $c_j$, and grand total $T = \sum_{i,j} A_{ij}$, each nonzero entry is scaled in place:
-  $$M_{ij} = \frac{A_{ij} / r_i}{c_j / (T - r_i)} = \frac{A_{ij} (T - r_i)}{r_i c_j}$$
-  Guarded cleanly to `0.0` when $r_i = 0$, $c_j = 0$, or $T = r_i$.
-- **Legacy fixes**: Fixes `pyscisci`'s missing `normalize` import (`NameError`) and eliminates $O(N^2)$ dense matrix allocation.
+## Centrality and brokerage
 
-### 3.3 Edge Weight Thresholding (`threshold_network`)
-- Compacts a `WeightedCsr` in $O(\text{nnz})$ keeping entries with $w_{ij} > \tau$ (`inclusive = false`, default) or $w_{ij} \ge \tau$ (`inclusive = true`).
+| Function | What it computes | Key outputs | Tables you need |
+| :--- | :--- | :--- | :--- |
+| `sparse_pagerank` | Random-walk importance over the directed graph. `personalization` biases the walk toward nodes you name; `return_meta=True` adds convergence details. | `node_id`, `score` | edge table, optional `nodes` |
+| `sparse_eigenvector_centrality` | Importance from the principal eigenvector of the adjacency matrix. `shift=True` adds the identity so acyclic graphs still converge. | `node_id`, `score` | edge table, optional `nodes` |
+| `structural_holes` | Burt's brokerage indicators per node: constraint, effective size, efficiency. | `node_id`, `constraint`, `effective_size`, `efficiency` | edge table, optional `nodes` |
 
----
+`sparse_pagerank` returns `(df, meta)` when `return_meta=True`, where `meta` carries `converged` and `iterations`. Pass `personalization={"A": 1.0, "D": 3.0}` to rank nodes by proximity to a chosen set.
 
-## 4. Spectral Centrality, Connectivity & Community Detection
+## Groups, cores, and connectivity
 
-### 4.1 Sparse PageRank (`sparse_pagerank`, `sparse_pagerank_with_csc`, `sparse_pagerank_unweighted`)
-- **Formula**: Row-normalized transition matrix $Q_{ij} = A_{ij} / s_i^{\text{out}}$, dangling set $D = \{i : s_i^{\text{out}} = 0\}$, damping $\alpha = 0.85$, L1-normalized personalization $\mathbf{p}$ and dangling redistribution $\mathbf{d}$ (default uniform $1/N$):
-  $$\mathbf{x}^{(t+1)} = \alpha \left((\mathbf{x}^{(t)})^T Q + \Big(\sum_{i \in D} x_i^{(t)}\Big)\mathbf{d}\right) + (1 - \alpha)\mathbf{p}$$
-- **Engine**: Lock-free Rayon pull-based CSC SpMV dividing by precomputed `inv_out_strength` on the fly (zero normalized matrix copy).
-- **Legacy fixes**: Fixes `pyscisci`'s catastrophic `err < N * tol` bug (which halted on iteration 1 for large graphs!) by defaulting to scale-invariant $\|\mathbf{x}^{(t+1)} - \mathbf{x}^{(t)}\|_1 < \text{tol}$ (`tol_scaled_by_n = false`). Always returns `CentralityResult { scores, converged, iterations }` instead of `None` on non-convergence.
+| Function | What it computes | Key outputs | Tables you need |
+| :--- | :--- | :--- | :--- |
+| `louvain_communities` | Modularity communities found level by level. `resolution` trades fewer, larger communities against more, smaller ones; `seed` makes a run repeatable. | `node_id`, `community_id` | edge table, optional `nodes` |
+| `connected_components` | Component ID per node, weak or strong. | `node_id`, `component_id` | edge table, optional `nodes` |
+| `largest_connected_component` | Nodes of the biggest component, or its induced edges with `return_edges=True`. | `node_id`, or `source`, `target`, `weight` | edge table, optional `nodes` |
+| `k_core_decomposition` | Core number per node: the largest k for which the node survives k-core peeling. | `node_id`, `core_number` | edge table, optional `nodes` |
+| `clustering_coefficient` | Local clustering and triangle counts per node, plus global transitivity when you ask for metadata. | `node_id`, `local_clustering`, `triangles` | edge table, optional `nodes` |
 
-### 4.2 Shifted Eigenvector Centrality (`sparse_eigenvector_centrality`, `*_with_csc`, `*_unweighted`)
-- **Formula**: Left principal eigenvector $\mathbf{x}^T A = \lambda_1 \mathbf{x}^T$, L2-normalized per step (`x /= ||x||_2`, returning zeros if norm $= 0$).
-- **Legacy fixes**: Legacy `pyscisci` commented `"iterate with (A + I)"` and then immediately overwrote `x = xlast * adjmat`, causing oscillation on bipartite and periodic graphs! `scisci` defaults to `shift = true`, iterating $\mathbf{x} \leftarrow \mathbf{x}^T (A + I)$ (identical eigenvectors, strictly positive shifted eigenvalues), with scale-invariant L1 convergence and structured `CentralityResult`.
+Each of these accepts `return_meta=True` and returns `(frame, meta)`. For `louvain_communities` the metadata carries `num_communities`, `modularity`, and `levels`; for `connected_components` it carries `num_components`; for `clustering_coefficient` it adds `global_transitivity` and the average clustering coefficients.
 
-### 4.3 Connected Components & LCC (`connected_components`, `largest_connected_component`)
-- **`ConnectionMode::Weak`** (default): Iterative Union-Find with path compression + union by rank ($O((V + E)\,\alpha(V))$, zero recursion stack overflow).
-- **`ConnectionMode::Strong`**: Iterative Tarjan SCC ($O(V + E)$, explicit stack, zero stack overflow on deep citation chains).
-- Component labels and LCC ties are broken deterministically by smallest minimum vertex ID.
+## A pipeline on disk
 
-### 4.4 Deterministic Louvain Modularity Optimization (`louvain`, `louvain_unweighted`, `modularity`)
-- **Citation**: Blondel, Guillaume, Lambiotte & Lefebvre (2008 *J. Stat. Mech.* P10008).
-- **Formula**: Maximizes Reichardt-Bornholdt modularity with configurable resolution $\gamma \ge 0$ (default `1.0`):
-  $$Q = \frac{1}{2m} \sum_{i,j} \left(A_{ij} - \gamma \frac{k_i k_j}{2m}\right) \delta(c_i, c_j)$$
-- Automatically symmetrizes asymmetric inputs as $\frac{1}{2}(A + A^T)$, preserves exact modularity across hierarchical coarsening levels, uses an inline seeded SplitMix64 shuffle (`seed: Option<u64>`, ascending vertex order when `None`), and renumbers communities deterministically by each community's smallest member ID.
+```python
+import scisci
 
----
+scisci.networks.coauthorship_network(
+    "data/paper_authors.parquet",
+    author_col="researcher_id",
+    paper_col="work_id",
+    weighting="newman",
+    output="out/coauthor_edges.parquet",
+)
 
-## 5. Structural Network Topology (`graph::topology`)
+scisci.networks.extract_multiscale_backbone(
+    "out/coauthor_edges.parquet",
+    alpha=0.05,
+    undirected=True,
+    output="out/backbone.parquet",
+)
 
-All topology kernels automatically remove self-loops and symmetrize directed inputs.
+ranks = scisci.networks.sparse_pagerank("out/backbone.parquet")
+groups = scisci.networks.louvain_communities("out/backbone.parquet", resolution=1.0, seed=42)
+```
 
-### 5.1 Burt's Structural Holes (`structural_holes`, `structural_holes_unweighted`)
-- **Citations**: Burt (1992 *Structural Holes*); Burt (2004 *American Journal of Sociology* 110:349); Borgatti (1997).
-- **Formula**: With symmetrized mutual tie weight $z_{uv} = w_{uv} + w_{vu}$ (scaled cleanly via $\frac{1}{2}(A + A^T)$, preserving exact scale-invariant ratios), neighbor set $N(i) = \{j \ne i : z_{ij} > 0\}$, degree $k_i = |N(i)|$, $Z_i = \sum_{u \in N(i)} z_{iu}$:
-  $$p_{ij} = \frac{z_{ij}}{Z_i}, \qquad m_{jq} = \frac{z_{jq}}{\max_{u \in N(j)} z_{ju}}$$
-  - **Network Constraint**: $C_i = \sum_{j \in N(i)} \left(p_{ij} + \sum_{q \in N(i) \cap N(j)} p_{iq}\, p_{qj}\right)^2$ *(exact Burt 1992 formula using $p_{qj}$; yields $C_i = 9/8 = 1.125$ on unweighted $K_3$ and $25/27$ on $K_4$)*.
-  - **Effective Size**: $E_i = \sum_{j \in N(i)} \left(1 - \sum_{q \in N(i) \cap N(j)} p_{iq}\, m_{jq}\right)$ *(unweighted fast path uses Borgatti's exact identity $E_i = k_i - 2 t_i / k_i$)*.
-  - **Efficiency**: $\text{Eff}_i = E_i / k_i \in (0, 1]$.
-- **Edge Cases**: Isolated nodes ($k_i = 0$) return `NaN` (`null` in Python), matching NetworkX; pendant nodes ($k_i = 1$) return `1.0` for all three metrics. Parallelized via Rayon with adaptive merge/gallop intersection in $O(\sum_u d_u^2)$ and zero inner-loop heap allocations.
+No column names appear after the first call, because `source`, `target`, and `weight` are what the builder wrote.
 
-### 5.2 Local & Global Clustering Coefficient (`clustering_coefficient`, `clustering_coefficient_with_config`)
-- **Citations**: Watts & Strogatz (1998 *Nature* 393:440); Newman (2003 *SIAM Review*); Chiba & Nishizeki (1985 *SIAM J. Comput.*).
-- **Formula**: Let $t_u$ be exact triangles incident to vertex $u$ ($\sum_u t_u = 3 T_{\text{total}}$):
-  - **Local**: $C_{\text{local}}(u) = \frac{2 t_u}{k_u (k_u - 1)}$ for $k_u \ge 2$; `0.0` for $k_u < 2$ when `zero_if_lt2 = true` (default) or `NaN` when `false`.
-  - **Global Transitivity**: $C_{\text{global}} = \frac{\sum_u t_u}{\sum_u \binom{k_u}{2}}$ (`0.0` if zero wedges).
-  - **Average**: Emits both `average_clustering` and `average_clustering_deg_ge2`.
-- **Engine**: Degree-oriented Chiba-Nishizeki DAG $G^+$ ($u \prec v \iff (k_u, u) < (k_v, v)$) with adaptive merge/gallop intersection running in $O(E \cdot \alpha(G)) \le O(E^{3/2})$.
+## Node lists and vector inputs
 
-### 5.3 $k$-Core Decomposition (`k_core_decomposition`)
-- **Citations**: Batagelj & Zaveršnik (2003); Kitsak et al. (2010 *Nature Physics* 6:888).
-- **Formula**: Computes each node's $k$-shell coreness $k_s(v)$ (largest $k$ such that $v$ lies in the maximal induced subgraph of minimum degree $\ge k$) and graph degeneracy `max_core` $= \max_v k_s(v)$.
-- **Engine**: Exact $O(V + E)$ Batagelj-Zaveršnik bucket-sort peeling (`deg`, `vert`, `pos`, `bin` in $16V$ bytes RAM, zero heaps, zero recursion). Isolated nodes receive core `0`.
+Analyzers rank the nodes that appear in the edges. When some nodes have no edges, pass them explicitly so they are not dropped: `nodes="data/all_authors.parquet"` also accepts a list, a `pl.Series`, or a frame. The same holds for `personalization` and `initialization`, which take a mapping, a two-column frame, or a file path.
+
+Solvers expose `tol` and `max_iter` when you need tighter or looser convergence, and `alpha` for PageRank damping.

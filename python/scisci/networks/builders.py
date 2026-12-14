@@ -1,8 +1,12 @@
 """Network constructors for citation, co-authorship, co-citation, co-citing, and trajectory graphs.
 
-Rust-backed bipartite projections and directed citation subgraphs stream only the needed
-columns from Polars ``LazyFrame``/``DataFrame`` inputs and dispatch zero-copy over Arrow
-to ``scisci._core``. ``trajectory_network`` is implemented in pure lazy/streaming Polars.
+Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``, ``.ipc``,
+``.ndjson``, globs, ``Path``), a Polars ``DataFrame``/``LazyFrame``, or a PyArrow table,
+together with explicit ``*_col`` column names. Rust-backed bipartite projections and
+directed citation subgraphs stream only the needed columns and dispatch over Arrow to
+``scisci._core``. ``trajectory_network`` is implemented in pure lazy/streaming Polars.
+Pass ``output="edges.parquet"`` (or ``.csv``/``.tsv``/``.ipc``/``.ndjson``) to also write
+the result to disk.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from scisci._bridge import (
     _schema_of,
     _to_df,
 )
+from scisci.io.tabular import OutputPath, finalize_output
 from scisci.metrics._polars import (
     _preserve_frame_type,
     _require_columns,
@@ -51,11 +56,23 @@ def project_bipartite(
     year_col: str | None = None,
     temporal_by: TemporalBy = "col",
     upper_triangle: bool = False,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Project a bipartite edge table statically or temporally via parallel Gustavson SpGEMM.
 
     Returns a tidy Polars ``DataFrame`` with columns ``[source, target, weight]`` (static)
     or ``[year, source, target, weight]`` (temporal).
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     core = _get_core()
     project_row_side = mode in ("rows", "coauthorship", "cocitation")
@@ -142,7 +159,10 @@ def project_bipartite(
         temporal_by=temporal_by,
         upper_triangle=upper_triangle,
     )
-    return _to_df(tbl, {"year": out_year_col} if years_series is not None else None)
+    return finalize_output(
+        _to_df(tbl, {"year": out_year_col} if years_series is not None else None),
+        output,
+    )
 
 
 def citation_network(
@@ -161,11 +181,23 @@ def citation_network(
     author_col: str = Cols.AUTHOR_ID,
     year_col: str = Cols.YEAR,
     citing_year_col: str = Cols.CITING_YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Build a filtered static or temporal directed citation network in Rust.
 
     Returns a tidy Polars ``DataFrame`` with columns ``[citing_paper_id, cited_paper_id]``
     (static) or ``[year, citing_paper_id, cited_paper_id]`` (temporal).
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if remove_author_self_citations and paper_authors is None:
         raise ValueError("paper_authors is required when remove_author_self_citations=True")
@@ -253,7 +285,7 @@ def citation_network(
     rename = {"citing_paper_id": citing_col, "cited_paper_id": cited_col}
     if is_temporal:
         rename["year"] = year_col
-    return _to_df(tbl, rename)
+    return finalize_output(_to_df(tbl, rename), output)
 
 
 def coauthorship_network(
@@ -272,11 +304,23 @@ def coauthorship_network(
     paper_col: str = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     weight_col: str | None = None,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Build a static or temporal weighted co-authorship network from ``paper_authors``.
 
     Returns columns ``[source, target, weight]`` (static) or
     ``[year, source, target, weight]`` (temporal).
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if focus_author_ids is not None and focus_paper_ids is not None:
         raise ValueError("Specify at most one of 'focus_author_ids' or 'focus_paper_ids'")
@@ -322,6 +366,7 @@ def coauthorship_network(
         year_col=resolved_year_col,
         temporal_by="col",
         upper_triangle=upper_triangle,
+        output=output,
     )
 
 
@@ -341,6 +386,7 @@ def cocitation_network(
     paper_col: str = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     citing_year_col: str = Cols.CITING_YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Build a static or temporal weighted co-citation network among cited papers.
 
@@ -349,6 +395,17 @@ def cocitation_network(
 
     Returns columns ``[source, target, weight]`` (static) or
     ``[year, source, target, weight]`` (temporal).
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     is_temporal = (papers is not None) if temporal is None else temporal
     years_frame: Frame | None = None
@@ -382,7 +439,7 @@ def cocitation_network(
     )
     if is_temporal and resolved_year_col is not None and resolved_year_col != year_col:
         df = df.rename({resolved_year_col: year_col})
-    return df
+    return finalize_output(df, output)
 
 
 def cociting_network(
@@ -401,6 +458,7 @@ def cociting_network(
     paper_col: str = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     citing_year_col: str = Cols.CITING_YEAR,
+    output: OutputPath | None = None,
 ) -> pl.DataFrame:
     """Build a static or temporal weighted co-citing (bibliographic coupling) network.
 
@@ -409,6 +467,17 @@ def cociting_network(
 
     Returns columns ``[source, target, weight]`` (static) or
     ``[year, source, target, weight]`` (temporal).
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     is_temporal = (papers is not None) if temporal is None else temporal
     years_frame: Frame | None = None
@@ -442,7 +511,7 @@ def cociting_network(
     )
     if is_temporal and resolved_year_col is not None and resolved_year_col != year_col:
         df = df.rename({resolved_year_col: year_col})
-    return df
+    return finalize_output(df, output)
 
 
 def trajectory_network(
@@ -455,6 +524,7 @@ def trajectory_network(
     aggregate: bool = False,
     temporal: bool = False,
     allow_self_transitions: bool = False,
+    output: OutputPath | None = None,
 ) -> Frame:
     """Build a lazy/streaming career or institutional trajectory transition network in Polars.
 
@@ -473,6 +543,17 @@ def trajectory_network(
 
     Preserves input laziness: returns ``LazyFrame`` for ``LazyFrame`` input and
     stream-collects ``DataFrame`` for ``DataFrame`` input.
+
+    Table inputs and outputs
+    ------------------------
+    Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``,
+    ``.ipc``/``.arrow``/``.feather``, ``.ndjson``/``.jsonl``, optionally ``.gz`` for
+    text formats), a glob pattern, a directory, or a list of paths, as well as a
+    ``polars.DataFrame``/``polars.LazyFrame``, a ``pyarrow.Table``/
+    ``pyarrow.dataset.Dataset``, or any pandas / Arrow C stream / DataFrame-interchange
+    table, always with explicit ``*_col`` column names. Pass ``output=`` to write the
+    result to ``.csv``/``.tsv``/``.parquet``/``.ipc``/``.ndjson`` (format chosen by
+    suffix); ``LazyFrame`` inputs still return a ``LazyFrame`` while the file is written.
     """
     if temporal and not aggregate:
         raise ValueError("temporal=True is only supported when aggregate=True")
@@ -512,7 +593,7 @@ def trajectory_network(
             pl.col("next_state"),
             pl.col("next_time"),
         )
-        return _preserve_frame_type(out, events)
+        return _preserve_frame_type(out, events, output=output)
 
     if temporal:
         out = (
@@ -533,7 +614,7 @@ def trajectory_network(
             .agg(pl.len().cast(pl.Float64).alias("weight"))
             .sort(["source", "target"])
         )
-    return _preserve_frame_type(out, events)
+    return _preserve_frame_type(out, events, output=output)
 
 
 __all__ = [
