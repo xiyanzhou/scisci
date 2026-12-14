@@ -16,7 +16,7 @@ scisci.networks.coauthorship_network(
 )
 ```
 
-All table arguments accept file paths (`.csv`, `.tsv`, `.parquet`, `.ipc`, `.ndjson`, globs, or folders) as well as Polars, pandas, or PyArrow tables. Pass `output=` with a file path to save the result to disk while also returning it.
+All table arguments accept file paths (`.csv`, `.tsv`, `.parquet`, `.ipc`, `.ndjson`, globs, or folders) as well as Polars, pandas, or PyArrow tables. To save the result to disk as well as returning it, pass a file path to `output`.
 
 ## Building networks
 
@@ -27,7 +27,7 @@ All table arguments accept file paths (`.csv`, `.tsv`, `.parquet`, `.ipc`, `.ndj
 | `cocitation_network` | Weighted co-citation graph linking cited papers that appear together in reference lists. | `source`, `target`, `weight` (plus `year_col` when temporal) | `paper_refs`, optional `papers` |
 | `cociting_network` | Weighted bibliographic coupling graph linking citing papers that share references. | `source`, `target`, `weight` (plus `year_col` when temporal) | `paper_refs`, optional `papers` |
 | `project_bipartite` | One-mode weighted projection of any two-column table (`mode="rows"`, `"cols"`, `"coauthorship"`, `"cocitation"`, or `"cociting"`). | `source`, `target`, `weight` (plus `year_col` when temporal) | any edge table, optional `years` |
-| `trajectory_network` | Directed transition graph from ordered entity-time-state records, such as author affiliation or topic mobility. | `entity_col`, `time_col`, `state_col`, `next_state`, `next_time` (or `source`, `target`, `weight` with `aggregate=True`) | entity-time-state table |
+| `trajectory_network` | Directed transition graph from ordered entity-time-state records, such as author affiliation or topic mobility. | `entity_col`, `time_col`, `state_col`, `next_state`, `next_time` (or `source`, `target`, `weight` when `aggregate=True`) | entity-time-state table |
 
 Pass `papers` with `year_col` (or set `temporal=True` when the edge table already has a year column) to produce yearly network slices. `focus_paper_ids`, `focus_author_ids`, and `focus_ids` restrict a network to a focal set, with `focus_constraint` selecting the full graph, induced subset, bridge-connected nodes, ego network, or focal bridges.
 

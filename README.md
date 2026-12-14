@@ -6,7 +6,7 @@
   <a href="https://github.com/xiyanzhou/scisci/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT"></a>
 </p>
 
-`scisci` is a Python package for computing Science of Science indicators and bibliometric networks directly from publication, citation, authorship, affiliation, and embedding tables. Pass Parquet, CSV, TSV, NDJSON, or in-memory DataFrames along with your own column names, and optionally write results straight to disk with `output=`.
+`scisci` is a Python package for computing Science of Science indicators and bibliometric networks directly from publication, citation, authorship, affiliation, and embedding tables. Pass Parquet, CSV, TSV, NDJSON, or in-memory DataFrames using your own column names. To save any result table, pass a file path to `output`.
 
 ## Installation
 
@@ -87,7 +87,7 @@ All indicators up to `journal_yearly_productivity` are in `scisci.metrics`; the 
 
 Table arguments accept a file path, glob pattern, directory, list of paths, or a Polars, pandas, or PyArrow table. Supported file formats are Parquet (`.parquet`, `.pq`), CSV (`.csv`, `.txt`), TSV (`.tsv`, `.tab`), Arrow IPC (`.ipc`, `.arrow`, `.feather`), and NDJSON (`.ndjson`, `.jsonl`), including `.gz` compressed text files.
 
-Pass your own column names with keyword arguments such as `paper_col`, `year_col`, `author_col`, `citing_col`, `cited_col`, `field_col`, `source_col`, `citation_col`, and `embedding_col`. Passing `output="path/to/result.csv"` (or `.tsv`, `.parquet`, `.ipc`, `.ndjson`) writes the result to disk and returns the DataFrame.
+Use column arguments such as `paper_col`, `year_col`, `author_col`, `citing_col`, `cited_col`, `field_col`, `source_col`, `citation_col`, and `embedding_col` to match your own schema. To save the result table, pass a file path to `output` (`.csv`, `.tsv`, `.parquet`, `.ipc`, or `.ndjson`); the function writes the file and still returns the DataFrame.
 
 ## Documentation
 

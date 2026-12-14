@@ -23,7 +23,7 @@ docs/              user documentation
 1. `io/tabular.py` resolves file paths, globs, directories, and in-memory tables into a Polars `LazyFrame`.
 2. Each function selects only the columns named by its `*_col` arguments.
 3. Polars-based functions execute directly on the `LazyFrame` (collecting with the streaming engine when the input is not a `LazyFrame`). Rust-backed functions collect the selected columns, pass Arrow buffers to `scisci._core` through `crates/scisci-py`, and wrap the returned Arrow table as a Polars `DataFrame`.
-4. When `output=` is given, `finalize_output` writes the result table using the format implied by the file suffix.
+4. When `output` is given, `finalize_output` writes the result table in the format implied by the file suffix.
 
 ## Local development
 
