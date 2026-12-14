@@ -47,10 +47,12 @@ NodeVectorInput: TypeAlias = (
 
 
 def _is_table_like(value: object) -> bool:
-    """Return ``True`` for file paths and Polars/Arrow tables (not plain sequences/mappings)."""
+    """Return ``True`` for file paths and Polars/Arrow/pandas tables (not sequences/mappings)."""
     if isinstance(value, (str, os.PathLike, pl.DataFrame, pl.LazyFrame)):
         return True
-    return hasattr(value, "__arrow_c_stream__") and not isinstance(value, pl.Series)
+    if isinstance(value, pl.Series):
+        return False
+    return hasattr(value, "__arrow_c_stream__") or hasattr(value, "__dataframe__")
 
 
 def _vector_table_to_mapping(
@@ -234,7 +236,11 @@ def extract_multiscale_backbone(
         undirected=undirected,
         keep_degree1=keep_degree1,
     )
-    return finalize_output(_to_df(tbl, {"source": src, "target": dst, "weight": w}), output)
+    return finalize_output(
+        _to_df(tbl, {"source": src, "target": dst, "weight": w}),
+        output,
+        inputs=(edges,),
+    )
 
 
 def schubert_glanzel_normalization(
@@ -259,7 +265,11 @@ def schubert_glanzel_normalization(
     )
     assert w is not None
     tbl = core.schubert_glanzel_normalization(df[src], df[dst], df[w])
-    return finalize_output(_to_df(tbl, {"source": src, "target": dst, "weight": w}), output)
+    return finalize_output(
+        _to_df(tbl, {"source": src, "target": dst, "weight": w}),
+        output,
+        inputs=(edges,),
+    )
 
 
 def threshold_network(
@@ -292,7 +302,11 @@ def threshold_network(
         threshold=threshold,
         inclusive=inclusive,
     )
-    return finalize_output(_to_df(tbl, {"source": src, "target": dst, "weight": w}), output)
+    return finalize_output(
+        _to_df(tbl, {"source": src, "target": dst, "weight": w}),
+        output,
+        inputs=(edges,),
+    )
 
 
 @overload
@@ -392,7 +406,11 @@ def sparse_pagerank(
         dangling=vecs["dangling"],
     )
     out = _to_df(tbl, {"node_id": node_col})
-    out = finalize_output(out, output)
+    out = finalize_output(
+        out,
+        output,
+        inputs=(edges, nodes, personalization, initialization, dangling),
+    )
     if return_meta:
         return out, meta
     return out
@@ -483,7 +501,7 @@ def sparse_eigenvector_centrality(
         initialization=vecs["initialization"],
     )
     out = _to_df(tbl, {"node_id": node_col})
-    out = finalize_output(out, output)
+    out = finalize_output(out, output, inputs=(edges, nodes, initialization))
     if return_meta:
         return out, meta
     return out
@@ -557,7 +575,7 @@ def connected_components(
         mode=mode,
     )
     out = _to_df(tbl, {"node_id": node_col})
-    out = finalize_output(out, output)
+    out = finalize_output(out, output, inputs=(edges, nodes))
     if return_meta:
         return out, meta
     return out
@@ -605,11 +623,11 @@ def largest_connected_component(
     assert isinstance(lcc_series, pl.Series)
     lcc_df = pl.DataFrame({node_col: lcc_series})
     if not return_edges:
-        return finalize_output(lcc_df, output)
+        return finalize_output(lcc_df, output, inputs=(edges, nodes))
     lcc_edges = df.join(lcc_df, left_on=src, right_on=node_col, how="semi").join(
         lcc_df, left_on=dst, right_on=node_col, how="semi"
     )
-    return finalize_output(lcc_edges, output)
+    return finalize_output(lcc_edges, output, inputs=(edges, nodes))
 
 
 @overload
@@ -696,7 +714,7 @@ def louvain_communities(
         seed=seed,
     )
     out = _to_df(tbl, {"node_id": node_col})
-    out = finalize_output(out, output)
+    out = finalize_output(out, output, inputs=(edges, nodes))
     if return_meta:
         return out, meta
     return out
@@ -736,7 +754,7 @@ def structural_holes(
         weights=df[w] if w is not None else None,
         node_ids=node_series,
     )
-    return finalize_output(_to_df(tbl, {"node_id": node_col}), output)
+    return finalize_output(_to_df(tbl, {"node_id": node_col}), output, inputs=(edges, nodes))
 
 
 @overload
@@ -803,7 +821,7 @@ def clustering_coefficient(
         zero_if_lt2=zero_if_lt2,
     )
     out = _to_df(tbl, {"node_id": node_col})
-    out = finalize_output(out, output)
+    out = finalize_output(out, output, inputs=(edges, nodes))
     if return_meta:
         return out, meta
     return out
@@ -869,7 +887,7 @@ def k_core_decomposition(
         node_ids=node_series,
     )
     out = _to_df(tbl, {"node_id": node_col})
-    out = finalize_output(out, output)
+    out = finalize_output(out, output, inputs=(edges, nodes))
     if return_meta:
         return out, meta
     return out

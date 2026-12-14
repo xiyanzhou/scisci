@@ -17,6 +17,7 @@ from typing import Literal, overload
 import polars as pl
 
 from scisci._bridge import (
+    ColSpec,
     ConvergenceMeta,
     Frame,
     IdInput,
@@ -26,6 +27,7 @@ from scisci._bridge import (
     _get_core,
     _to_df,
     finalize_output,
+    resolve_table_cols,
 )
 from scisci.schema import Cols
 
@@ -38,7 +40,7 @@ def credit_share(
     normed: bool = True,
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     author_col: str = Cols.AUTHOR_ID,
     output: OutputPath | None = None,
 ) -> pl.DataFrame:
@@ -47,6 +49,7 @@ def credit_share(
     Returns columns ``[paper_id, author_id, credit_share]``.
     """
     core = _get_core()
+    (pa_paper_col,) = resolve_table_cols(paper_col, ("paper_authors",), default=Cols.PAPER_ID)
     refs_df = _collect_columns(
         paper_refs,
         [citing_col, cited_col],
@@ -55,26 +58,30 @@ def credit_share(
     )
     pa_df = _collect_columns(
         paper_authors,
-        [paper_col, author_col],
-        non_null=[paper_col, author_col],
+        [pa_paper_col, author_col],
+        non_null=[pa_paper_col, author_col],
         table_name="paper_authors",
     )
-    id_dtype = pa_df[paper_col].dtype if pa_df.height > 0 else refs_df[citing_col].dtype
+    id_dtype = pa_df[pa_paper_col].dtype if pa_df.height > 0 else refs_df[citing_col].dtype
     focus_series = _extract_id_series(
         focus_paper_ids,
         id_dtype=id_dtype,
-        col_name=paper_col,
+        col_name=pa_paper_col,
         param_name="focus_paper_ids",
     )
     tbl = core.credit_share(
         refs_df[citing_col],
         refs_df[cited_col],
-        pa_df[paper_col],
+        pa_df[pa_paper_col],
         pa_df[author_col],
         focus_series,
         normed=normed,
     )
-    return finalize_output(_to_df(tbl, {"paper_id": paper_col, "author_id": author_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"paper_id": pa_paper_col, "author_id": author_col}),
+        output,
+        inputs=(paper_refs, paper_authors, focus_paper_ids),
+    )
 
 
 def credit_share_temporal(
@@ -86,7 +93,7 @@ def credit_share_temporal(
     normed: bool = True,
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     author_col: str = Cols.AUTHOR_ID,
     year_col: str = Cols.YEAR,
     output: OutputPath | None = None,
@@ -96,6 +103,9 @@ def credit_share_temporal(
     Returns columns ``[paper_id, author_id, year, credit_share]``.
     """
     core = _get_core()
+    pa_paper_col, p_paper_col = resolve_table_cols(
+        paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
+    )
     refs_df = _collect_columns(
         paper_refs,
         [citing_col, cited_col],
@@ -104,28 +114,28 @@ def credit_share_temporal(
     )
     pa_df = _collect_columns(
         paper_authors,
-        [paper_col, author_col],
-        non_null=[paper_col, author_col],
+        [pa_paper_col, author_col],
+        non_null=[pa_paper_col, author_col],
         table_name="paper_authors",
     )
     p_df = _collect_columns(
         papers,
-        [paper_col, year_col],
-        non_null=[paper_col],
+        [p_paper_col, year_col],
+        non_null=[p_paper_col],
         table_name="papers",
     )
     focus_series = _extract_id_series(
         focus_paper_ids,
-        id_dtype=p_df[paper_col].dtype,
-        col_name=paper_col,
+        id_dtype=p_df[p_paper_col].dtype,
+        col_name=pa_paper_col,
         param_name="focus_paper_ids",
     )
     tbl = core.credit_share_temporal(
         refs_df[citing_col],
         refs_df[cited_col],
-        pa_df[paper_col],
+        pa_df[pa_paper_col],
         pa_df[author_col],
-        p_df[paper_col],
+        p_df[p_paper_col],
         p_df[year_col],
         focus_series,
         normed=normed,
@@ -133,9 +143,10 @@ def credit_share_temporal(
     return finalize_output(
         _to_df(
             tbl,
-            {"paper_id": paper_col, "author_id": author_col, "year": year_col},
+            {"paper_id": pa_paper_col, "author_id": author_col, "year": year_col},
         ),
         output,
+        inputs=(paper_refs, paper_authors, papers, focus_paper_ids),
     )
 
 
@@ -152,7 +163,7 @@ def diffusion_of_scientific_credit(
     return_meta: Literal[False] = False,
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     author_col: str = Cols.AUTHOR_ID,
     team_size_col: str = Cols.TEAM_SIZE,
     output: OutputPath | None = None,
@@ -172,7 +183,7 @@ def diffusion_of_scientific_credit(
     return_meta: Literal[True],
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     author_col: str = Cols.AUTHOR_ID,
     team_size_col: str = Cols.TEAM_SIZE,
     output: OutputPath | None = None,
@@ -191,7 +202,7 @@ def diffusion_of_scientific_credit(
     return_meta: bool = False,
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     author_col: str = Cols.AUTHOR_ID,
     team_size_col: str = Cols.TEAM_SIZE,
     output: OutputPath | None = None,
@@ -203,6 +214,14 @@ def diffusion_of_scientific_credit(
     ``(df, {"converged": bool, "iterations": int})`` when ``return_meta=True``).
     """
     core = _get_core()
+    if papers is not None:
+        pa_paper_col, p_paper_col = resolve_table_cols(
+            paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
+        )
+    else:
+        (pa_paper_col,) = resolve_table_cols(paper_col, ("paper_authors",), default=Cols.PAPER_ID)
+        p_paper_col = pa_paper_col
+
     refs_df = _collect_columns(
         paper_refs,
         [citing_col, cited_col],
@@ -211,8 +230,8 @@ def diffusion_of_scientific_credit(
     )
     pa_df = _collect_columns(
         paper_authors,
-        [paper_col, author_col],
-        non_null=[paper_col, author_col],
+        [pa_paper_col, author_col],
+        non_null=[pa_paper_col, author_col],
         table_name="paper_authors",
     )
 
@@ -221,17 +240,17 @@ def diffusion_of_scientific_credit(
     if papers is not None:
         ts_df = _collect_columns(
             papers,
-            [paper_col, team_size_col],
-            non_null=[paper_col, team_size_col],
+            [p_paper_col, team_size_col],
+            non_null=[p_paper_col, team_size_col],
             table_name="papers",
         )
-        ts_pids = ts_df[paper_col]
+        ts_pids = ts_df[p_paper_col]
         ts_vals = ts_df[team_size_col]
 
     tbl, meta = core.diffusion_of_scientific_credit(
         refs_df[citing_col],
         refs_df[cited_col],
-        pa_df[paper_col],
+        pa_df[pa_paper_col],
         pa_df[author_col],
         team_size_paper_ids=ts_pids,
         team_sizes=ts_vals,
@@ -242,8 +261,8 @@ def diffusion_of_scientific_credit(
     )
     df = _to_df(tbl, {"author_id": author_col})
     if return_meta:
-        return finalize_output((df, meta), output)
-    return finalize_output(df, output)
+        return finalize_output((df, meta), output, inputs=(paper_refs, paper_authors, papers))
+    return finalize_output(df, output, inputs=(paper_refs, paper_authors, papers))
 
 
 __all__ = [

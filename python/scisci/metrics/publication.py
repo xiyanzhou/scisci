@@ -22,6 +22,7 @@ from typing import Literal
 import polars as pl
 
 from scisci._bridge import (
+    ColSpec,
     Frame,
     IdInput,
     OutputPath,
@@ -34,6 +35,7 @@ from scisci._bridge import (
     _to_df,
     _to_lazy,
     finalize_output,
+    resolve_table_cols,
 )
 from scisci.schema import Cols
 
@@ -101,7 +103,7 @@ def disruption_index(
     nk_threshold: int = 1,
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     output: OutputPath | None = None,
 ) -> pl.DataFrame:
@@ -114,6 +116,7 @@ def disruption_index(
     ni, nj, nk]``.
     """
     core = _get_core()
+    (p_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
     refs_df = _collect_columns(
         paper_refs,
         [citing_col, cited_col],
@@ -125,14 +128,14 @@ def disruption_index(
     p_ids: pl.Series | None = None
     p_yrs: pl.Series | None = None
     if papers is not None:
-        paper_cols = [paper_col, year_col] if needs_year else [paper_col]
+        paper_cols = [p_paper_col, year_col] if needs_year else [p_paper_col]
         p_df = _collect_columns(
             papers,
             paper_cols,
-            non_null=[paper_col],
+            non_null=[p_paper_col],
             table_name="papers",
         )
-        p_ids = p_df[paper_col]
+        p_ids = p_df[p_paper_col]
         p_yrs = p_df[year_col] if needs_year else None
 
     id_dtype = p_ids.dtype if p_ids is not None else refs_df[citing_col].dtype
@@ -140,7 +143,7 @@ def disruption_index(
         _extract_id_series(
             focus_paper_ids,
             id_dtype=id_dtype,
-            col_name=paper_col,
+            col_name=p_paper_col,
             param_name="focus_paper_ids",
         )
         if focus_paper_ids is not None
@@ -159,7 +162,11 @@ def disruption_index(
         threshold_l=threshold_l,
         nk_threshold=nk_threshold,
     )
-    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"paper_id": p_paper_col}),
+        output,
+        inputs=(paper_refs, papers, focus_paper_ids),
+    )
 
 
 def disruption_nok(
@@ -172,7 +179,7 @@ def disruption_nok(
     threshold_l: int = 1,
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     output: OutputPath | None = None,
 ) -> pl.DataFrame:
@@ -181,6 +188,7 @@ def disruption_nok(
     Returns columns ``[paper_id, di_nok, ni, nj]``.
     """
     core = _get_core()
+    (p_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
     refs_df = _collect_columns(
         paper_refs,
         [citing_col, cited_col],
@@ -192,14 +200,14 @@ def disruption_nok(
     p_ids: pl.Series | None = None
     p_yrs: pl.Series | None = None
     if papers is not None:
-        paper_cols = [paper_col, year_col] if needs_year else [paper_col]
+        paper_cols = [p_paper_col, year_col] if needs_year else [p_paper_col]
         p_df = _collect_columns(
             papers,
             paper_cols,
-            non_null=[paper_col],
+            non_null=[p_paper_col],
             table_name="papers",
         )
-        p_ids = p_df[paper_col]
+        p_ids = p_df[p_paper_col]
         p_yrs = p_df[year_col] if needs_year else None
 
     id_dtype = p_ids.dtype if p_ids is not None else refs_df[citing_col].dtype
@@ -207,7 +215,7 @@ def disruption_nok(
         _extract_id_series(
             focus_paper_ids,
             id_dtype=id_dtype,
-            col_name=paper_col,
+            col_name=p_paper_col,
             param_name="focus_paper_ids",
         )
         if focus_paper_ids is not None
@@ -224,7 +232,11 @@ def disruption_nok(
         ref_window=ref_window,
         threshold_l=threshold_l,
     )
-    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"paper_id": p_paper_col}),
+        output,
+        inputs=(paper_refs, papers, focus_paper_ids),
+    )
 
 
 def multidimensional_impact(
@@ -236,7 +248,7 @@ def multidimensional_impact(
     ref_window: tuple[int, int] | None = None,
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     output: OutputPath | None = None,
 ) -> pl.DataFrame:
@@ -247,6 +259,7 @@ def multidimensional_impact(
     mean_shared_refs, citation_dependence, citation_independence]``.
     """
     core = _get_core()
+    (p_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
     refs_df = _collect_columns(
         paper_refs,
         [citing_col, cited_col],
@@ -258,14 +271,14 @@ def multidimensional_impact(
     p_ids: pl.Series | None = None
     p_yrs: pl.Series | None = None
     if papers is not None:
-        paper_cols = [paper_col, year_col] if needs_year else [paper_col]
+        paper_cols = [p_paper_col, year_col] if needs_year else [p_paper_col]
         p_df = _collect_columns(
             papers,
             paper_cols,
-            non_null=[paper_col],
+            non_null=[p_paper_col],
             table_name="papers",
         )
-        p_ids = p_df[paper_col]
+        p_ids = p_df[p_paper_col]
         p_yrs = p_df[year_col] if needs_year else None
 
     id_dtype = p_ids.dtype if p_ids is not None else refs_df[citing_col].dtype
@@ -273,7 +286,7 @@ def multidimensional_impact(
         _extract_id_series(
             focus_paper_ids,
             id_dtype=id_dtype,
-            col_name=paper_col,
+            col_name=p_paper_col,
             param_name="focus_paper_ids",
         )
         if focus_paper_ids is not None
@@ -289,7 +302,11 @@ def multidimensional_impact(
         cite_window=cite_window,
         ref_window=ref_window,
     )
-    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"paper_id": p_paper_col}),
+        output,
+        inputs=(paper_refs, papers, focus_paper_ids),
+    )
 
 
 def sleeping_beauty(
@@ -297,7 +314,7 @@ def sleeping_beauty(
     paper_refs: Frame,
     *,
     null_if_uncited: bool = True,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
@@ -312,23 +329,28 @@ def sleeping_beauty(
     Returns columns ``[paper_id, beauty_coefficient, awakening_time, awakening_year]``.
     """
     core = _get_core()
+    (p_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
     p_df, cites_df = _collect_cited_with_citing_years(
         papers,
         paper_refs,
-        paper_col=paper_col,
+        paper_col=p_paper_col,
         year_col=year_col,
         citing_col=citing_col,
         cited_col=cited_col,
         citing_year_col=citing_year_col,
     )
     tbl = core.sleeping_beauty(
-        p_df[paper_col],
+        p_df[p_paper_col],
         p_df[year_col],
         cites_df[cited_col],
         cites_df["_citing_year"],
         null_if_uncited=null_if_uncited,
     )
-    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"paper_id": p_paper_col}),
+        output,
+        inputs=(papers, paper_refs),
+    )
 
 
 def longterm_impact(
@@ -345,7 +367,7 @@ def longterm_impact(
     max_lambda: float = 20.0,
     min_sigma: float = 1e-3,
     max_sigma: float = 20.0,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
@@ -357,17 +379,18 @@ def longterm_impact(
     Returns columns ``[paper_id, wsb_lambda, wsb_mu, wsb_sigma, wsb_cinf, sse, converged]``.
     """
     core = _get_core()
+    (p_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
     p_df, cites_df = _collect_cited_with_citing_years(
         papers,
         paper_refs,
-        paper_col=paper_col,
+        paper_col=p_paper_col,
         year_col=year_col,
         citing_col=citing_col,
         cited_col=cited_col,
         citing_year_col=citing_year_col,
     )
     tbl = core.longterm_impact(
-        p_df[paper_col],
+        p_df[p_paper_col],
         p_df[year_col],
         cites_df[cited_col],
         cites_df["_citing_year"],
@@ -382,7 +405,11 @@ def longterm_impact(
         min_sigma=min_sigma,
         max_sigma=max_sigma,
     )
-    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"paper_id": p_paper_col}),
+        output,
+        inputs=(papers, paper_refs),
+    )
 
 
 def netnormcite_index(
@@ -393,7 +420,7 @@ def netnormcite_index(
     horizon_years: int = 5,
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     output: OutputPath | None = None,
 ) -> pl.DataFrame:
@@ -402,6 +429,7 @@ def netnormcite_index(
     Returns columns ``[paper_id, year, cnorm]``.
     """
     core = _get_core()
+    (p_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
     refs_df = _collect_columns(
         paper_refs,
         [citing_col, cited_col],
@@ -410,15 +438,15 @@ def netnormcite_index(
     )
     p_df = _collect_columns(
         papers,
-        [paper_col, year_col],
-        non_null=[paper_col],
+        [p_paper_col, year_col],
+        non_null=[p_paper_col],
         table_name="papers",
     )
     focus_series = (
         _extract_id_series(
             focus_paper_ids,
-            id_dtype=p_df[paper_col].dtype,
-            col_name=paper_col,
+            id_dtype=p_df[p_paper_col].dtype,
+            col_name=p_paper_col,
             param_name="focus_paper_ids",
         )
         if focus_paper_ids is not None
@@ -428,12 +456,16 @@ def netnormcite_index(
     tbl = core.netnormcite_index(
         refs_df[citing_col],
         refs_df[cited_col],
-        p_df[paper_col],
+        p_df[p_paper_col],
         p_df[year_col],
         focus_paper_ids=focus_series,
         horizon_years=horizon_years,
     )
-    return finalize_output(_to_df(tbl, {"paper_id": paper_col, "year": year_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"paper_id": p_paper_col, "year": year_col}),
+        output,
+        inputs=(paper_refs, papers, focus_paper_ids),
+    )
 
 
 def field_citation_share(
@@ -444,7 +476,7 @@ def field_citation_share(
     direction: CitationDirection = "references",
     fractional_fields: bool = True,
     norm_mode: FieldNormMode = "row",
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     field_col: str = Cols.FIELD_ID,
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
@@ -457,10 +489,18 @@ def field_citation_share(
     ``[year, source_field_id, target_field_id, share]`` when ``papers`` is provided.
     """
     core = _get_core()
+    if papers is not None:
+        pf_paper_col, p_paper_col = resolve_table_cols(
+            paper_col, ("paper_fields", "papers"), default=Cols.PAPER_ID
+        )
+    else:
+        (pf_paper_col,) = resolve_table_cols(paper_col, ("paper_fields",), default=Cols.PAPER_ID)
+        p_paper_col = pf_paper_col
+
     pf_df = _collect_columns(
         paper_fields,
-        [paper_col, field_col],
-        non_null=[paper_col, field_col],
+        [pf_paper_col, field_col],
+        non_null=[pf_paper_col, field_col],
         table_name="paper_fields",
     )
     refs_df = _collect_columns(
@@ -474,15 +514,15 @@ def field_citation_share(
     if papers is not None:
         p_df = _collect_columns(
             papers,
-            [paper_col, year_col],
-            non_null=[paper_col],
+            [p_paper_col, year_col],
+            non_null=[p_paper_col],
             table_name="papers",
         )
-        p_ids = p_df[paper_col]
+        p_ids = p_df[p_paper_col]
         p_yrs = p_df[year_col]
 
     tbl = core.field_citation_share(
-        pf_df[paper_col],
+        pf_df[pf_paper_col],
         pf_df[field_col],
         refs_df[citing_col],
         refs_df[cited_col],
@@ -492,7 +532,11 @@ def field_citation_share(
         paper_ids=p_ids,
         pub_years=p_yrs,
     )
-    return finalize_output(_to_df(tbl, {"year": year_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"year": year_col}),
+        output,
+        inputs=(paper_fields, paper_refs, papers),
+    )
 
 
 def field_citation_strength(
@@ -505,7 +549,7 @@ def field_citation_strength(
     baseline_year: int | None = None,
     norm_mode: FieldNormMode | None = None,
     temporal: bool = False,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     field_col: str = Cols.FIELD_ID,
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
@@ -518,10 +562,13 @@ def field_citation_strength(
     ``[year, source_field_id, target_field_id, strength]`` (temporal).
     """
     core = _get_core()
+    pf_paper_col, p_paper_col = resolve_table_cols(
+        paper_col, ("paper_fields", "papers"), default=Cols.PAPER_ID
+    )
     pf_df = _collect_columns(
         paper_fields,
-        [paper_col, field_col],
-        non_null=[paper_col, field_col],
+        [pf_paper_col, field_col],
+        non_null=[pf_paper_col, field_col],
         table_name="paper_fields",
     )
     refs_df = _collect_columns(
@@ -532,16 +579,16 @@ def field_citation_strength(
     )
     p_df = _collect_columns(
         papers,
-        [paper_col, year_col],
-        non_null=[paper_col],
+        [p_paper_col, year_col],
+        non_null=[p_paper_col],
         table_name="papers",
     )
     tbl = core.field_citation_strength(
-        pf_df[paper_col],
+        pf_df[pf_paper_col],
         pf_df[field_col],
         refs_df[citing_col],
         refs_df[cited_col],
-        p_df[paper_col],
+        p_df[p_paper_col],
         p_df[year_col],
         direction=direction,
         fractional_fields=fractional_fields,
@@ -549,7 +596,11 @@ def field_citation_strength(
         norm_mode=norm_mode,
         temporal=temporal,
     )
-    return finalize_output(_to_df(tbl, {"year": year_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"year": year_col}),
+        output,
+        inputs=(paper_fields, paper_refs, papers),
+    )
 
 
 def field_citation_distance(
@@ -561,7 +612,7 @@ def field_citation_distance(
     fractional_fields: bool = True,
     norm_mode: FieldNormMode = "none",
     metric: FieldDistanceMetric = "cosine",
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     field_col: str = Cols.FIELD_ID,
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
@@ -574,10 +625,18 @@ def field_citation_distance(
     ``[year, i_field_id, j_field_id, distance]`` when ``papers`` is provided.
     """
     core = _get_core()
+    if papers is not None:
+        pf_paper_col, p_paper_col = resolve_table_cols(
+            paper_col, ("paper_fields", "papers"), default=Cols.PAPER_ID
+        )
+    else:
+        (pf_paper_col,) = resolve_table_cols(paper_col, ("paper_fields",), default=Cols.PAPER_ID)
+        p_paper_col = pf_paper_col
+
     pf_df = _collect_columns(
         paper_fields,
-        [paper_col, field_col],
-        non_null=[paper_col, field_col],
+        [pf_paper_col, field_col],
+        non_null=[pf_paper_col, field_col],
         table_name="paper_fields",
     )
     refs_df = _collect_columns(
@@ -591,15 +650,15 @@ def field_citation_distance(
     if papers is not None:
         p_df = _collect_columns(
             papers,
-            [paper_col, year_col],
-            non_null=[paper_col],
+            [p_paper_col, year_col],
+            non_null=[p_paper_col],
             table_name="papers",
         )
-        p_ids = p_df[paper_col]
+        p_ids = p_df[p_paper_col]
         p_yrs = p_df[year_col]
 
     tbl = core.field_citation_distance(
-        pf_df[paper_col],
+        pf_df[pf_paper_col],
         pf_df[field_col],
         refs_df[citing_col],
         refs_df[cited_col],
@@ -610,7 +669,11 @@ def field_citation_distance(
         paper_ids=p_ids,
         pub_years=p_yrs,
     )
-    return finalize_output(_to_df(tbl, {"year": year_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"year": year_col}),
+        output,
+        inputs=(paper_fields, paper_refs, papers),
+    )
 
 
 def rao_stirling_interdisciplinarity(
@@ -625,7 +688,7 @@ def rao_stirling_interdisciplinarity(
     papers: Frame | None = None,
     temporal: bool = False,
     field_distances: Frame | None = None,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     field_col: str = Cols.FIELD_ID,
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
@@ -644,10 +707,18 @@ def rao_stirling_interdisciplinarity(
     Returns columns ``[paper_id, rao_stirling]``.
     """
     core = _get_core()
+    if papers is not None:
+        pf_paper_col, p_paper_col = resolve_table_cols(
+            paper_col, ("paper_fields", "papers"), default=Cols.PAPER_ID
+        )
+    else:
+        (pf_paper_col,) = resolve_table_cols(paper_col, ("paper_fields",), default=Cols.PAPER_ID)
+        p_paper_col = pf_paper_col
+
     pf_df = _collect_columns(
         paper_fields,
-        [paper_col, field_col],
-        non_null=[paper_col, field_col],
+        [pf_paper_col, field_col],
+        non_null=[pf_paper_col, field_col],
         table_name="paper_fields",
     )
     refs_df = _collect_columns(
@@ -661,14 +732,14 @@ def rao_stirling_interdisciplinarity(
     p_ids: pl.Series | None = None
     p_yrs: pl.Series | None = None
     if papers is not None:
-        paper_cols = [paper_col, year_col] if needs_year else [paper_col]
+        paper_cols = [p_paper_col, year_col] if needs_year else [p_paper_col]
         p_df = _collect_columns(
             papers,
             paper_cols,
-            non_null=[paper_col],
+            non_null=[p_paper_col],
             table_name="papers",
         )
-        p_ids = p_df[paper_col]
+        p_ids = p_df[p_paper_col]
         p_yrs = p_df[year_col] if needs_year else None
 
     dist_i: pl.Series | None = None
@@ -690,7 +761,7 @@ def rao_stirling_interdisciplinarity(
         _extract_id_series(
             focus_paper_ids,
             id_dtype=id_dtype,
-            col_name=paper_col,
+            col_name=pf_paper_col,
             param_name="focus_paper_ids",
         )
         if focus_paper_ids is not None
@@ -698,7 +769,7 @@ def rao_stirling_interdisciplinarity(
     )
 
     tbl = core.rao_stirling_interdisciplinarity(
-        pf_df[paper_col],
+        pf_df[pf_paper_col],
         pf_df[field_col],
         refs_df[citing_col],
         refs_df[cited_col],
@@ -714,7 +785,11 @@ def rao_stirling_interdisciplinarity(
         dist_j_field_ids=dist_j,
         dist_values=dist_v,
     )
-    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"paper_id": pf_paper_col}),
+        output,
+        inputs=(paper_fields, paper_refs, papers, field_distances, focus_paper_ids),
+    )
 
 
 def field_citation_rate(
@@ -729,7 +804,7 @@ def field_citation_rate(
     include_focal_paper: bool = False,
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     jcr_col: str = "jcr",
     year_col: str = Cols.YEAR,
     output: OutputPath | None = None,
@@ -742,6 +817,14 @@ def field_citation_rate(
     Returns columns ``[paper_id, fcr, citing_count, cocited_count, cocitation_incidences]``.
     """
     core = _get_core()
+    if papers is not None:
+        jcr_paper_col, p_paper_col = resolve_table_cols(
+            paper_col, ("paper_jcr", "papers"), default=Cols.PAPER_ID
+        )
+    else:
+        (jcr_paper_col,) = resolve_table_cols(paper_col, ("paper_jcr",), default=Cols.PAPER_ID)
+        p_paper_col = jcr_paper_col
+
     refs_df = _collect_columns(
         paper_refs,
         [citing_col, cited_col],
@@ -757,7 +840,7 @@ def field_citation_rate(
         fallbacks=("jcr2", "impact_factor"),
         table_name="paper_jcr",
     )
-    jcr_cols = [paper_col, resolved_jcr]
+    jcr_cols = [jcr_paper_col, resolved_jcr]
     use_jcr_years = papers is None and year_col in jcr_schema and max_citing_year is not None
     if use_jcr_years:
         jcr_cols.append(year_col)
@@ -765,7 +848,7 @@ def field_citation_rate(
     jcr_df = _collect_columns(
         paper_jcr,
         jcr_cols,
-        non_null=[paper_col],
+        non_null=[jcr_paper_col],
         table_name="paper_jcr",
     )
 
@@ -774,22 +857,22 @@ def field_citation_rate(
     if papers is not None:
         p_df = _collect_columns(
             papers,
-            [paper_col, year_col],
-            non_null=[paper_col],
+            [p_paper_col, year_col],
+            non_null=[p_paper_col],
             table_name="papers",
         )
-        year_p_ids = p_df[paper_col]
+        year_p_ids = p_df[p_paper_col]
         p_yrs = p_df[year_col]
     elif use_jcr_years:
-        year_p_ids = jcr_df[paper_col]
+        year_p_ids = jcr_df[jcr_paper_col]
         p_yrs = jcr_df[year_col]
 
-    id_dtype = jcr_df[paper_col].dtype
+    id_dtype = jcr_df[jcr_paper_col].dtype
     focus_series = (
         _extract_id_series(
             focus_paper_ids,
             id_dtype=id_dtype,
-            col_name=paper_col,
+            col_name=jcr_paper_col,
             param_name="focus_paper_ids",
         )
         if focus_paper_ids is not None
@@ -799,7 +882,7 @@ def field_citation_rate(
     tbl = core.field_citation_rate(
         refs_df[citing_col],
         refs_df[cited_col],
-        jcr_df[paper_col],
+        jcr_df[jcr_paper_col],
         jcr_df[resolved_jcr],
         year_paper_ids=year_p_ids,
         pub_years=p_yrs,
@@ -809,7 +892,11 @@ def field_citation_rate(
         fallback_own_jcr=fallback_own_jcr,
         include_focal_paper=include_focal_paper,
     )
-    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"paper_id": jcr_paper_col}),
+        output,
+        inputs=(paper_refs, paper_jcr, papers, focus_paper_ids),
+    )
 
 
 def article_citation_rate(
@@ -848,7 +935,7 @@ def article_citation_rate(
         eval_year=eval_year,
         min_age_years=min_age_years,
     )
-    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
+    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output, inputs=(papers,))
 
 
 def relative_citation_ratio(
@@ -861,7 +948,7 @@ def relative_citation_ratio(
     regression: RcrRegression = "binned_median_ols",
     num_bins: int = 20,
     calibrate_median: bool = True,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     acr_col: str = "acr",
     fcr_col: str = "fcr",
     year_col: str = Cols.YEAR,
@@ -877,11 +964,25 @@ def relative_citation_ratio(
     if benchmark_paper_ids is not None and benchmark_col is not None:
         raise ValueError("Specify at most one of 'benchmark_paper_ids' or 'benchmark_col'")
 
+    active_tables = ["papers"]
+    if fcr is not None:
+        active_tables.append("fcr")
+    if acr is not None:
+        active_tables.append("acr")
+    resolved_pcols = dict(
+        zip(
+            active_tables,
+            resolve_table_cols(paper_col, active_tables, default=Cols.PAPER_ID),
+            strict=True,
+        )
+    )
+    p_paper_col = resolved_pcols["papers"]
+
     core = _get_core()
     p_lf = _to_lazy(papers)
-    p_schema = _require_columns(p_lf, [paper_col, year_col], table_name="papers")
+    p_schema = _require_columns(p_lf, [p_paper_col, year_col], table_name="papers")
 
-    base_cols: list[str] = [paper_col, year_col]
+    base_cols: list[str] = [p_paper_col, year_col]
     if acr is None:
         _require_columns(p_lf, [acr_col], table_name="papers")
         base_cols.append(acr_col)
@@ -892,30 +993,36 @@ def relative_citation_ratio(
         _require_columns(p_lf, [benchmark_col], table_name="papers")
         base_cols.append(benchmark_col)
 
-    work = p_lf.select(list(dict.fromkeys(base_cols))).filter(pl.col(paper_col).is_not_null())
+    work = p_lf.select(list(dict.fromkeys(base_cols))).filter(pl.col(p_paper_col).is_not_null())
 
     if acr is not None:
+        acr_paper_col = resolved_pcols["acr"]
         acr_lf = _to_lazy(acr)
-        _require_columns(acr_lf, [paper_col, acr_col], table_name="acr")
+        _require_columns(acr_lf, [acr_paper_col, acr_col], table_name="acr")
         acr_clean = (
-            acr_lf.select(pl.col(paper_col), pl.col(acr_col).alias("_acr_j"))
-            .filter(pl.col(paper_col).is_not_null())
-            .unique(subset=[paper_col], keep="last")
+            acr_lf.select(pl.col(acr_paper_col).alias("_acr_pid"), pl.col(acr_col).alias("_acr_j"))
+            .filter(pl.col("_acr_pid").is_not_null())
+            .unique(subset=["_acr_pid"], keep="last")
         )
-        work = work.join(acr_clean, on=paper_col, how="left", maintain_order="left")
+        work = work.join(
+            acr_clean, left_on=p_paper_col, right_on="_acr_pid", how="left", maintain_order="left"
+        )
         acr_name = "_acr_j"
     else:
         acr_name = acr_col
 
     if fcr is not None:
+        fcr_paper_col = resolved_pcols["fcr"]
         fcr_lf = _to_lazy(fcr)
-        _require_columns(fcr_lf, [paper_col, fcr_col], table_name="fcr")
+        _require_columns(fcr_lf, [fcr_paper_col, fcr_col], table_name="fcr")
         fcr_clean = (
-            fcr_lf.select(pl.col(paper_col), pl.col(fcr_col).alias("_fcr_j"))
-            .filter(pl.col(paper_col).is_not_null())
-            .unique(subset=[paper_col], keep="last")
+            fcr_lf.select(pl.col(fcr_paper_col).alias("_fcr_pid"), pl.col(fcr_col).alias("_fcr_j"))
+            .filter(pl.col("_fcr_pid").is_not_null())
+            .unique(subset=["_fcr_pid"], keep="last")
         )
-        work = work.join(fcr_clean, on=paper_col, how="left", maintain_order="left")
+        work = work.join(
+            fcr_clean, left_on=p_paper_col, right_on="_fcr_pid", how="left", maintain_order="left"
+        )
         fcr_name = "_fcr_j"
     else:
         fcr_name = fcr_col
@@ -928,14 +1035,14 @@ def relative_citation_ratio(
     elif benchmark_paper_ids is not None:
         bench_ids = _extract_id_series(
             benchmark_paper_ids,
-            id_dtype=p_schema[paper_col],
-            col_name=paper_col,
+            id_dtype=p_schema[p_paper_col],
+            col_name=p_paper_col,
             param_name="benchmark_paper_ids",
         )
-        mask_series = df[paper_col].is_in(bench_ids.implode()).fill_null(False)
+        mask_series = df[p_paper_col].is_in(bench_ids.implode()).fill_null(False)
 
     tbl = core.relative_citation_ratio(
-        df[paper_col],
+        df[p_paper_col],
         df[acr_name],
         df[fcr_name],
         df[year_col],
@@ -944,7 +1051,11 @@ def relative_citation_ratio(
         num_bins=num_bins,
         calibrate_median=calibrate_median,
     )
-    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"paper_id": p_paper_col}),
+        output,
+        inputs=(papers, fcr, acr, benchmark_paper_ids),
+    )
 
 
 __all__ = [

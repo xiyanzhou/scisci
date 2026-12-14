@@ -18,6 +18,7 @@ from typing import Literal
 import polars as pl
 
 from scisci._bridge import (
+    ColSpec,
     Frame,
     IdInput,
     OutputPath,
@@ -28,6 +29,7 @@ from scisci._bridge import (
     _to_df,
     _to_lazy,
     finalize_output,
+    resolve_table_cols,
 )
 from scisci.schema import Cols, SchemaValidationError
 
@@ -43,7 +45,8 @@ def _prepare_novelty_item_edges(
     cited_col: str,
     citing_year_col: str,
     cited_item_col: str | None,
-    paper_col: str,
+    papers_paper_col: str,
+    items_paper_col: str,
     year_col: str,
     item_col: str,
 ) -> pl.DataFrame:
@@ -63,13 +66,13 @@ def _prepare_novelty_item_edges(
             raise SchemaValidationError(
                 f"Table 'paper_refs' missing '{citing_year_col}' and no 'papers' table provided"
             )
-        _require_columns(p_lf, [paper_col, year_col], table_name="papers")
+        _require_columns(p_lf, [papers_paper_col, year_col], table_name="papers")
 
     # Determine source of cited item.
     need_cited_paper = False
     item_source: Literal["paper_items", "refs_explicit", "papers", "refs_item", "refs_cited"]
     if paper_items is not None:
-        _require_columns(paper_items, [paper_col, item_col], table_name="paper_items")
+        _require_columns(paper_items, [items_paper_col, item_col], table_name="paper_items")
         _require_columns(refs_lf, [cited_col], table_name="paper_refs")
         item_source = "paper_items"
         need_cited_paper = True
@@ -103,7 +106,9 @@ def _prepare_novelty_item_edges(
     if not has_ref_citing_year:
         assert p_lf is not None
         p_years = (
-            p_lf.select(pl.col(paper_col).alias("_ypid"), pl.col(year_col).alias("_citing_year"))
+            p_lf.select(
+                pl.col(papers_paper_col).alias("_ypid"), pl.col(year_col).alias("_citing_year")
+            )
             .filter(pl.col("_ypid").is_not_null())
             .unique(subset=["_ypid"], keep="last")
         )
@@ -115,7 +120,7 @@ def _prepare_novelty_item_edges(
         assert paper_items is not None
         pi_clean = (
             _to_lazy(paper_items)
-            .select(pl.col(paper_col).alias("_ipid"), pl.col(item_col).alias("_item"))
+            .select(pl.col(items_paper_col).alias("_ipid"), pl.col(item_col).alias("_item"))
             .filter(pl.col("_ipid").is_not_null() & pl.col("_item").is_not_null())
             .unique(subset=["_ipid", "_item"])
         )
@@ -125,7 +130,7 @@ def _prepare_novelty_item_edges(
     elif item_source == "papers":
         assert p_lf is not None
         p_items = (
-            p_lf.select(pl.col(paper_col).alias("_ipid"), pl.col(item_col).alias("_item"))
+            p_lf.select(pl.col(papers_paper_col).alias("_ipid"), pl.col(item_col).alias("_item"))
             .filter(pl.col("_ipid").is_not_null() & pl.col("_item").is_not_null())
             .unique(subset=["_ipid"], keep="last")
         )
@@ -154,7 +159,7 @@ def novelty_conventionality(
     citing_year_col: str = Cols.CITING_YEAR,
     cited_year_col: str = Cols.CITED_YEAR,
     cited_source_col: str = "cited_source_id",
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     source_col: str = Cols.SOURCE_ID,
     output: OutputPath | None = None,
@@ -170,6 +175,24 @@ def novelty_conventionality(
     Returns columns ``[paper_id, atyp_10pct_z, atyp_median_z, atyp_pairs]``.
     """
     core = _get_core()
+    active_tables = [
+        name for name, tbl in (("papers", papers), ("paper_sources", paper_sources)) if tbl is not None
+    ]
+    if active_tables:
+        resolved_pcols = dict(
+            zip(
+                active_tables,
+                resolve_table_cols(paper_col, active_tables, default=Cols.PAPER_ID),
+                strict=True,
+            )
+        )
+    else:
+        (default_pcol,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
+        resolved_pcols = {"papers": default_pcol}
+    p_paper_col = resolved_pcols.get("papers", Cols.PAPER_ID)
+    ps_paper_col = resolved_pcols.get("paper_sources", p_paper_col)
+    out_paper_col = resolved_pcols[active_tables[0]] if active_tables else p_paper_col
+
     refs_lf = _to_lazy(paper_refs)
     refs_schema = _schema_of(refs_lf)
     refs_names = set(refs_schema.names())
@@ -191,12 +214,12 @@ def novelty_conventionality(
             f"Table 'paper_refs' missing {missing} and no 'papers' table provided"
         )
     if (not has_citing_year or not has_cited_year) and p_lf is not None:
-        _require_columns(p_lf, [paper_col, year_col], table_name="papers")
+        _require_columns(p_lf, [p_paper_col, year_col], table_name="papers")
 
     # Resolve cited journal / source column.
     src_mode: Literal["paper_sources", "refs_cited_source", "papers_source", "refs_source"]
     if paper_sources is not None:
-        _require_columns(paper_sources, [paper_col, source_col], table_name="paper_sources")
+        _require_columns(paper_sources, [ps_paper_col, source_col], table_name="paper_sources")
         src_mode = "paper_sources"
     elif cited_source_col in refs_names:
         src_mode = "refs_cited_source"
@@ -231,7 +254,7 @@ def novelty_conventionality(
     if not has_citing_year or not has_cited_year:
         assert p_lf is not None
         p_years = (
-            p_lf.select(pl.col(paper_col).alias("_ypid"), pl.col(year_col).alias("_yr"))
+            p_lf.select(pl.col(p_paper_col).alias("_ypid"), pl.col(year_col).alias("_yr"))
             .filter(pl.col("_ypid").is_not_null())
             .unique(subset=["_ypid"], keep="last")
         )
@@ -256,7 +279,7 @@ def novelty_conventionality(
         assert paper_sources is not None
         ps_clean = (
             _to_lazy(paper_sources)
-            .select(pl.col(paper_col).alias("_spid"), pl.col(source_col).alias("_cited_src"))
+            .select(pl.col(ps_paper_col).alias("_spid"), pl.col(source_col).alias("_cited_src"))
             .filter(pl.col("_spid").is_not_null() & pl.col("_cited_src").is_not_null())
             .unique(subset=["_spid"], keep="first")
         )
@@ -266,7 +289,7 @@ def novelty_conventionality(
     elif src_mode == "papers_source":
         assert p_lf is not None
         p_src = (
-            p_lf.select(pl.col(paper_col).alias("_spid"), pl.col(source_col).alias("_cited_src"))
+            p_lf.select(pl.col(p_paper_col).alias("_spid"), pl.col(source_col).alias("_cited_src"))
             .filter(pl.col("_spid").is_not_null() & pl.col("_cited_src").is_not_null())
             .unique(subset=["_spid"], keep="last")
         )
@@ -284,7 +307,7 @@ def novelty_conventionality(
         _extract_id_series(
             focus_paper_ids,
             id_dtype=df["_citing"].dtype,
-            col_name=paper_col,
+            col_name=out_paper_col,
             param_name="focus_paper_ids",
         )
         if focus_paper_ids is not None
@@ -301,7 +324,11 @@ def novelty_conventionality(
         seed=seed,
         ddof=ddof,
     )
-    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"paper_id": out_paper_col}),
+        output,
+        inputs=(paper_refs, papers, paper_sources, focus_paper_ids),
+    )
 
 
 def analytical_commonness(
@@ -316,7 +343,7 @@ def analytical_commonness(
     cited_col: str = Cols.CITED_PAPER_ID,
     citing_year_col: str = Cols.CITING_YEAR,
     cited_item_col: str | None = None,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     item_col: str = Cols.SOURCE_ID,
     output: OutputPath | None = None,
@@ -331,6 +358,24 @@ def analytical_commonness(
     novelty_p10, novelty_median, valid_pairs]``.
     """
     core = _get_core()
+    active_tables = [
+        name for name, tbl in (("papers", papers), ("paper_items", paper_items)) if tbl is not None
+    ]
+    if active_tables:
+        resolved_pcols = dict(
+            zip(
+                active_tables,
+                resolve_table_cols(paper_col, active_tables, default=Cols.PAPER_ID),
+                strict=True,
+            )
+        )
+    else:
+        (default_pcol,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
+        resolved_pcols = {"papers": default_pcol}
+    p_paper_col = resolved_pcols.get("papers", Cols.PAPER_ID)
+    pi_paper_col = resolved_pcols.get("paper_items", p_paper_col)
+    out_paper_col = resolved_pcols[active_tables[0]] if active_tables else p_paper_col
+
     df = _prepare_novelty_item_edges(
         paper_refs,
         papers,
@@ -339,7 +384,8 @@ def analytical_commonness(
         cited_col=cited_col,
         citing_year_col=citing_year_col,
         cited_item_col=cited_item_col,
-        paper_col=paper_col,
+        papers_paper_col=p_paper_col,
+        items_paper_col=pi_paper_col,
         year_col=year_col,
         item_col=item_col,
     )
@@ -347,7 +393,7 @@ def analytical_commonness(
         _extract_id_series(
             focus_paper_ids,
             id_dtype=df["_citing"].dtype,
-            col_name=paper_col,
+            col_name=out_paper_col,
             param_name="focus_paper_ids",
         )
         if focus_paper_ids is not None
@@ -361,7 +407,11 @@ def analytical_commonness(
         baseline=baseline,
         include_self_pairs=include_self_pairs,
     )
-    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"paper_id": out_paper_col}),
+        output,
+        inputs=(paper_refs, papers, paper_items, focus_paper_ids),
+    )
 
 
 def recombination_novelty(
@@ -377,7 +427,7 @@ def recombination_novelty(
     cited_col: str = Cols.CITED_PAPER_ID,
     citing_year_col: str = Cols.CITING_YEAR,
     cited_item_col: str | None = None,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     item_col: str = Cols.SOURCE_ID,
     output: OutputPath | None = None,
@@ -389,6 +439,24 @@ def recombination_novelty(
     new_combination_count, total_combination_count]``.
     """
     core = _get_core()
+    active_tables = [
+        name for name, tbl in (("papers", papers), ("paper_items", paper_items)) if tbl is not None
+    ]
+    if active_tables:
+        resolved_pcols = dict(
+            zip(
+                active_tables,
+                resolve_table_cols(paper_col, active_tables, default=Cols.PAPER_ID),
+                strict=True,
+            )
+        )
+    else:
+        (default_pcol,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
+        resolved_pcols = {"papers": default_pcol}
+    p_paper_col = resolved_pcols.get("papers", Cols.PAPER_ID)
+    pi_paper_col = resolved_pcols.get("paper_items", p_paper_col)
+    out_paper_col = resolved_pcols[active_tables[0]] if active_tables else p_paper_col
+
     df = _prepare_novelty_item_edges(
         paper_refs,
         papers,
@@ -397,7 +465,8 @@ def recombination_novelty(
         cited_col=cited_col,
         citing_year_col=citing_year_col,
         cited_item_col=cited_item_col,
-        paper_col=paper_col,
+        papers_paper_col=p_paper_col,
+        items_paper_col=pi_paper_col,
         year_col=year_col,
         item_col=item_col,
     )
@@ -405,7 +474,7 @@ def recombination_novelty(
         _extract_id_series(
             focus_paper_ids,
             id_dtype=df["_citing"].dtype,
-            col_name=paper_col,
+            col_name=out_paper_col,
             param_name="focus_paper_ids",
         )
         if focus_paper_ids is not None
@@ -420,7 +489,11 @@ def recombination_novelty(
         require_known_items=require_known_items,
         min_prior_years=min_prior_years,
     )
-    return finalize_output(_to_df(tbl, {"paper_id": paper_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"paper_id": out_paper_col}),
+        output,
+        inputs=(paper_refs, papers, paper_items, focus_paper_ids),
+    )
 
 
 __all__ = [

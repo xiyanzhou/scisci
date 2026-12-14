@@ -24,6 +24,7 @@ import polars as pl
 
 from scisci.io.tabular import OutputPath
 from scisci.metrics._polars import (
+    ColSpec,
     Frame,
     _format_hit_col_name,
     _over,
@@ -31,6 +32,7 @@ from scisci.metrics._polars import (
     _require_columns,
     _resolve_metric_col,
     _to_lazy,
+    resolve_table_cols,
 )
 from scisci.schema import Cols, SchemaValidationError
 
@@ -56,32 +58,35 @@ def _prepare_cohort(
     *,
     paper_fields: Frame | None,
     citation_col: str,
-    paper_col: str,
+    paper_col: ColSpec,
     year_col: str,
     field_col: str,
     group_cols: Sequence[str] | None,
-) -> tuple[pl.LazyFrame, str, tuple[str, ...]]:
+) -> tuple[pl.LazyFrame, str, tuple[str, ...], str]:
     """Build a deduplicated lazy paper-cohort frame with ``_c`` (Float64) and validated groups."""
     papers_lf = _to_lazy(papers)
     p_schema = papers_lf.collect_schema()
     resolved_cit = _resolve_metric_col(p_schema, citation_col, table_name="papers")
 
     if paper_fields is not None:
+        p_paper_col, pf_paper_col = resolve_table_cols(
+            paper_col, ("papers", "paper_fields"), default=Cols.PAPER_ID
+        )
         pf_lf = _to_lazy(paper_fields)
-        _require_columns(pf_lf, [paper_col, field_col], table_name="paper_fields")
+        _require_columns(pf_lf, [pf_paper_col, field_col], table_name="paper_fields")
         groups = (field_col, year_col) if group_cols is None else tuple(dict.fromkeys(group_cols))
 
-        paper_needed = [paper_col, *(c for c in groups if c != field_col)]
+        paper_needed = [p_paper_col, *(c for c in groups if c != field_col)]
         paper_needed = list(dict.fromkeys(paper_needed))
         _require_columns(papers_lf, paper_needed, table_name="papers")
 
         pf_clean = (
-            pf_lf.select(pl.col(paper_col), pl.col(field_col))
-            .filter(pl.col(paper_col).is_not_null() & pl.col(field_col).is_not_null())
-            .unique(subset=[paper_col, field_col])
+            pf_lf.select(pl.col(pf_paper_col).alias(p_paper_col), pl.col(field_col))
+            .filter(pl.col(p_paper_col).is_not_null() & pl.col(field_col).is_not_null())
+            .unique(subset=[p_paper_col, field_col])
         )
 
-        non_null_expr = pl.col(paper_col).is_not_null()
+        non_null_expr = pl.col(p_paper_col).is_not_null()
         for col in groups:
             if col != field_col:
                 non_null_expr = non_null_expr & pl.col(col).is_not_null()
@@ -91,28 +96,29 @@ def _prepare_cohort(
         p_clean = (
             papers_lf.select(p_select)
             .filter(non_null_expr)
-            .unique(subset=[paper_col])
+            .unique(subset=[p_paper_col])
         )
         if field_col in groups:
-            cohort = pf_clean.join(p_clean, on=paper_col, how="inner")
+            cohort = pf_clean.join(p_clean, on=p_paper_col, how="inner")
         else:
             cohort = p_clean.join(
-                pf_clean.select(pl.col(paper_col)).unique(subset=[paper_col]),
-                on=paper_col,
+                pf_clean.select(pl.col(p_paper_col)).unique(subset=[p_paper_col]),
+                on=p_paper_col,
                 how="semi",
             )
-        return cohort, resolved_cit, groups
+        return cohort, resolved_cit, groups, p_paper_col
 
+    (p_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
     p_names = set(p_schema.names())
     if group_cols is None:
         groups = (field_col, year_col) if field_col in p_names else (year_col,)
     else:
         groups = tuple(dict.fromkeys(group_cols))
 
-    key_cols = list(dict.fromkeys([paper_col, *groups]))
+    key_cols = list(dict.fromkeys([p_paper_col, *groups]))
     _require_columns(papers_lf, key_cols, table_name="papers")
 
-    non_null_expr = pl.col(paper_col).is_not_null()
+    non_null_expr = pl.col(p_paper_col).is_not_null()
     for col in groups:
         non_null_expr = non_null_expr & pl.col(col).is_not_null()
 
@@ -123,7 +129,7 @@ def _prepare_cohort(
         .filter(non_null_expr)
         .unique(subset=key_cols)
     )
-    return cohort, resolved_cit, groups
+    return cohort, resolved_cit, groups, p_paper_col
 
 
 def normalized_citations(
@@ -131,7 +137,7 @@ def normalized_citations(
     *,
     paper_fields: Frame | None = None,
     citation_col: str = "citation_count",
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     field_col: str = Cols.FIELD_ID,
     group_cols: Sequence[str] | None = None,
@@ -168,7 +174,7 @@ def normalized_citations(
             f"multi_field must be one of {sorted(_VALID_MULTI_FIELD)}, got {multi_field!r}"
         )
 
-    cohort, resolved_cit, groups = _prepare_cohort(
+    cohort, resolved_cit, groups, p_paper_col = _prepare_cohort(
         papers,
         paper_fields=paper_fields,
         citation_col=citation_col,
@@ -189,7 +195,7 @@ def normalized_citations(
 
     if multi_field == "per_field":
         out = scored.select(
-            pl.col(paper_col),
+            pl.col(p_paper_col),
             *(pl.col(c) for c in groups),
             pl.col("_c").alias(resolved_cit),
             pl.col("c0"),
@@ -197,7 +203,7 @@ def normalized_citations(
         )
     else:
         keep_groups = [c for c in groups if c != field_col]
-        agg_keys = [paper_col, *keep_groups]
+        agg_keys = [p_paper_col, *keep_groups]
         out = scored.group_by(agg_keys).agg(
             pl.col("_c").first().alias(resolved_cit),
             pl.len().cast(pl.UInt32).alias("field_count"),
@@ -213,7 +219,7 @@ def citation_percentile(
     paper_fields: Frame | None = None,
     method: PercentileMethod = "hazen",
     citation_col: str = "citation_count",
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     field_col: str = Cols.FIELD_ID,
     group_cols: Sequence[str] | None = None,
@@ -236,7 +242,7 @@ def citation_percentile(
             f"multi_field must be one of {sorted(_VALID_MULTI_FIELD)}, got {multi_field!r}"
         )
 
-    cohort, resolved_cit, groups = _prepare_cohort(
+    cohort, resolved_cit, groups, p_paper_col = _prepare_cohort(
         papers,
         paper_fields=paper_fields,
         citation_col=citation_col,
@@ -265,14 +271,14 @@ def citation_percentile(
 
     if multi_field == "per_field":
         out = scored.select(
-            pl.col(paper_col),
+            pl.col(p_paper_col),
             *(pl.col(c) for c in groups),
             pl.col("_c").alias(resolved_cit),
             pl.col("citation_percentile"),
         )
     else:
         keep_groups = [c for c in groups if c != field_col]
-        agg_keys = [paper_col, *keep_groups]
+        agg_keys = [p_paper_col, *keep_groups]
         out = scored.group_by(agg_keys).agg(
             pl.col("_c").first().alias(resolved_cit),
             pl.len().cast(pl.UInt32).alias("field_count"),
@@ -291,7 +297,7 @@ def hit_papers(
     multi_field: HitMultiFieldPolicy = "per_field",
     require_positive: bool | None = None,
     citation_col: str = "citation_count",
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     field_col: str = Cols.FIELD_ID,
     group_cols: Sequence[str] | None = None,
@@ -341,7 +347,7 @@ def hit_papers(
 
     req_pos = (method == "inclusive") if require_positive is None else require_positive
 
-    cohort, resolved_cit, groups = _prepare_cohort(
+    cohort, resolved_cit, groups, p_paper_col = _prepare_cohort(
         papers,
         paper_fields=paper_fields,
         citation_col=citation_col,
@@ -398,14 +404,14 @@ def hit_papers(
 
     if multi_field == "per_field":
         out = scored.select(
-            pl.col(paper_col),
+            pl.col(p_paper_col),
             *(pl.col(c) for c in groups),
             pl.col("_c").alias(resolved_cit),
             *(pl.col(c) for c in hit_col_names),
         )
     else:
         keep_groups = [c for c in groups if c != field_col]
-        agg_keys = [paper_col, *keep_groups]
+        agg_keys = [p_paper_col, *keep_groups]
         aggs: list[pl.Expr] = [
             pl.col("_c").first().alias(resolved_cit),
             pl.len().cast(pl.UInt32).alias("field_count"),
@@ -429,7 +435,7 @@ def group_impact_summary(
     entity_table: Frame,
     *,
     group_col: str = Cols.AUTHOR_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     fractional_credit: bool = False,
     normalized_col: str | None = Cols.NORMALIZED_CITATIONS,
     percentile_col: str | None = "citation_percentile",
@@ -466,11 +472,14 @@ def group_impact_summary(
         Explicit hit columns to aggregate. When ``None``, auto-detects all columns in
         ``papers_with_metrics`` starting with ``"hit_"``.
     """
+    pm_paper_col, ent_paper_col = resolve_table_cols(
+        paper_col, ("papers_with_metrics", "entity_table"), default=Cols.PAPER_ID
+    )
     pm_lf = _to_lazy(papers_with_metrics)
     ent_lf = _to_lazy(entity_table)
 
-    pm_schema = _require_columns(pm_lf, [paper_col], table_name="papers_with_metrics")
-    _require_columns(ent_lf, [paper_col, group_col], table_name="entity_table")
+    pm_schema = _require_columns(pm_lf, [pm_paper_col], table_name="papers_with_metrics")
+    _require_columns(ent_lf, [ent_paper_col, group_col], table_name="entity_table")
 
     pm_names = set(pm_schema.names())
     has_norm = normalized_col is not None and normalized_col in pm_names
@@ -505,24 +514,26 @@ def group_impact_summary(
         paper_aggs.append(pl.col(hcol).cast(pl.Float64).mean().alias(f"_hit_{idx}"))
 
     paper_metrics = (
-        pm_lf.filter(pl.col(paper_col).is_not_null())
-        .group_by(paper_col)
+        pm_lf.filter(pl.col(pm_paper_col).is_not_null())
+        .group_by(pm_paper_col)
         .agg(paper_aggs)
     )
 
     entities = (
-        ent_lf.select(pl.col(paper_col), pl.col(group_col))
-        .filter(pl.col(paper_col).is_not_null() & pl.col(group_col).is_not_null())
-        .unique(subset=[paper_col, group_col])
+        ent_lf.select(pl.col(ent_paper_col).alias("_ent_pid"), pl.col(group_col))
+        .filter(pl.col("_ent_pid").is_not_null() & pl.col(group_col).is_not_null())
+        .unique(subset=["_ent_pid", group_col])
     )
     if fractional_credit:
         entities = entities.with_columns(
-            (1.0 / pl.len().over(paper_col).cast(pl.Float64)).alias("_w")
+            (1.0 / pl.len().over("_ent_pid").cast(pl.Float64)).alias("_w")
         )
     else:
         entities = entities.with_columns(pl.lit(1.0, dtype=pl.Float64).alias("_w"))
 
-    joined = entities.join(paper_metrics, on=paper_col, how="inner")
+    joined = entities.join(
+        paper_metrics, left_on="_ent_pid", right_on=pm_paper_col, how="inner"
+    )
 
     def _weighted_mean(val_col: str, alias: str) -> pl.Expr:
         valid = pl.col(val_col).is_not_null()
@@ -562,22 +573,25 @@ def _build_author_careers(
     paper_authors: Frame,
     papers: Frame,
     *,
-    paper_col: str,
+    paper_col: ColSpec,
     author_col: str,
     year_col: str,
     date_col: str | None,
     extra_cols: Sequence[str],
     min_papers: int,
-) -> tuple[pl.LazyFrame, list[str]]:
+) -> tuple[pl.LazyFrame, list[str], str]:
     """Build chronologically ordered, 1-indexed per-author publication sequences."""
     if min_papers < 1:
         raise ValueError(f"min_papers must be >= 1, got {min_papers}")
 
+    pa_paper_col, p_paper_col = resolve_table_cols(
+        paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
+    )
     pa_lf = _to_lazy(paper_authors)
     p_lf = _to_lazy(papers)
 
-    _require_columns(pa_lf, [paper_col, author_col], table_name="paper_authors")
-    p_schema = _require_columns(p_lf, [paper_col, year_col, *extra_cols], table_name="papers")
+    _require_columns(pa_lf, [pa_paper_col, author_col], table_name="paper_authors")
+    p_schema = _require_columns(p_lf, [p_paper_col, year_col, *extra_cols], table_name="papers")
     p_names = set(p_schema.names())
 
     resolved_date_col: str | None = None
@@ -588,28 +602,33 @@ def _build_author_careers(
         resolved_date_col = Cols.PUBLICATION_DATE
 
     pa_clean = (
-        pa_lf.select(pl.col(author_col), pl.col(paper_col))
-        .filter(pl.col(author_col).is_not_null() & pl.col(paper_col).is_not_null())
-        .unique(subset=[author_col, paper_col])
+        pa_lf.select(pl.col(author_col), pl.col(pa_paper_col))
+        .filter(pl.col(author_col).is_not_null() & pl.col(pa_paper_col).is_not_null())
+        .unique(subset=[author_col, pa_paper_col])
     )
 
-    p_select_cols = list(dict.fromkeys([paper_col, year_col, *extra_cols]))
+    p_select_cols = list(dict.fromkeys([p_paper_col, year_col, *extra_cols]))
     if resolved_date_col is not None and resolved_date_col not in p_select_cols:
         p_select_cols.append(resolved_date_col)
 
     p_clean = (
-        p_lf.select([pl.col(c) for c in p_select_cols])
-        .filter(pl.col(paper_col).is_not_null() & pl.col(year_col).is_not_null())
-        .unique(subset=[paper_col])
+        p_lf.select(
+            [
+                pl.col(c).alias(pa_paper_col) if c == p_paper_col else pl.col(c)
+                for c in p_select_cols
+            ]
+        )
+        .filter(pl.col(pa_paper_col).is_not_null() & pl.col(year_col).is_not_null())
+        .unique(subset=[pa_paper_col])
     )
 
     sort_cols = [author_col, year_col]
     if resolved_date_col is not None:
         sort_cols.append(resolved_date_col)
-    sort_cols.append(paper_col)
+    sort_cols.append(pa_paper_col)
 
     careers = (
-        pa_clean.join(p_clean, on=paper_col, how="inner")
+        pa_clean.join(p_clean, on=pa_paper_col, how="inner")
         .sort(sort_cols, nulls_last=True)
         .with_columns(
             pl.int_range(1, pl.len() + 1).over(author_col).cast(pl.Int64).alias("_k"),
@@ -621,7 +640,7 @@ def _build_author_careers(
     if min_papers > 1:
         careers = careers.filter(pl.col("_n") >= min_papers)
 
-    return careers, sort_cols
+    return careers, sort_cols, pa_paper_col
 
 
 def career_hit_timing(
@@ -635,7 +654,7 @@ def career_hit_timing(
     min_papers: int = 1,
     require_positive_max: bool = True,
     ddof: int = 1,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     author_col: str = Cols.AUTHOR_ID,
     year_col: str = Cols.YEAR,
     date_col: str | None = None,
@@ -672,7 +691,7 @@ def career_hit_timing(
     if hit_col is not None and hit_col != resolved_impact:
         extra_cols.append(hit_col)
 
-    careers, _ = _build_author_careers(
+    careers, _, _ = _build_author_careers(
         paper_authors,
         papers,
         paper_col=paper_col,
@@ -825,7 +844,7 @@ def career_hit_events(
     hit_col: str,
     n_norm_mode: NNormMode = "sinatra",
     min_papers: int = 1,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     author_col: str = Cols.AUTHOR_ID,
     year_col: str = Cols.YEAR,
     date_col: str | None = None,
@@ -842,7 +861,7 @@ def career_hit_events(
             f"n_norm_mode must be one of {sorted(_VALID_N_NORM_MODES)}, got {n_norm_mode!r}"
         )
 
-    careers, _ = _build_author_careers(
+    careers, _, out_paper_col = _build_author_careers(
         paper_authors,
         papers,
         paper_col=paper_col,
@@ -881,7 +900,7 @@ def career_hit_events(
 
     out = hits.select(
         pl.col(author_col),
-        pl.col(paper_col),
+        pl.col(out_paper_col),
         pl.col(year_col),
         pl.col("_k").cast(pl.UInt32).alias("career_index"),
         pl.col("_n").alias("n_total"),

@@ -8,11 +8,13 @@ its result to disk (format inferred from suffix).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Literal, NamedTuple
 
 import polars as pl
 
 from scisci._bridge import (
+    ColSpec,
     IdInput,
     OutputPath,
     _collect_columns,
@@ -22,6 +24,7 @@ from scisci._bridge import (
     _schema_of,
     _to_df,
     finalize_output,
+    resolve_table_cols,
 )
 from scisci.metrics._polars import (
     Frame,
@@ -78,7 +81,7 @@ def author_yearly_productivity(
     papers: Frame | None = None,
     *,
     author_col: str = Cols.AUTHOR_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     output: OutputPath | None = None,
 ) -> Frame:
@@ -90,32 +93,40 @@ def author_yearly_productivity(
     pa_lf = _to_lazy(paper_authors)
 
     if papers is not None:
+        pa_paper_col, p_paper_col = resolve_table_cols(
+            paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
+        )
         p_lf = _to_lazy(papers)
-        _require_columns(pa_lf, [author_col, paper_col], table_name="paper_authors")
-        _require_columns(p_lf, [paper_col, year_col], table_name="papers")
+        _require_columns(pa_lf, [author_col, pa_paper_col], table_name="paper_authors")
+        _require_columns(p_lf, [p_paper_col, year_col], table_name="papers")
         pa_clean = (
-            pa_lf.select(pl.col(author_col), pl.col(paper_col))
-            .filter(pl.col(author_col).is_not_null() & pl.col(paper_col).is_not_null())
-            .unique(subset=[author_col, paper_col])
+            pa_lf.select(pl.col(author_col), pl.col(pa_paper_col))
+            .filter(pl.col(author_col).is_not_null() & pl.col(pa_paper_col).is_not_null())
+            .unique(subset=[author_col, pa_paper_col])
         )
         p_clean = (
-            p_lf.select(pl.col(paper_col), pl.col(year_col))
-            .filter(pl.col(paper_col).is_not_null() & pl.col(year_col).is_not_null())
-            .unique(subset=[paper_col])
+            p_lf.select(pl.col(p_paper_col).alias("_p_join"), pl.col(year_col))
+            .filter(pl.col("_p_join").is_not_null() & pl.col(year_col).is_not_null())
+            .unique(subset=["_p_join"])
         )
-        joined = pa_clean.join(p_clean, on=paper_col, how="inner")
+        joined = pa_clean.join(p_clean, left_on=pa_paper_col, right_on="_p_join", how="inner")
     else:
-        _require_columns(pa_lf, [author_col, paper_col, year_col], table_name="paper_authors")
+        (pa_paper_col,) = resolve_table_cols(
+            paper_col, ("paper_authors",), default=Cols.PAPER_ID
+        )
+        _require_columns(
+            pa_lf, [author_col, pa_paper_col, year_col], table_name="paper_authors"
+        )
         joined = pa_lf.select(
-            pl.col(author_col), pl.col(paper_col), pl.col(year_col)
+            pl.col(author_col), pl.col(pa_paper_col), pl.col(year_col)
         ).filter(
             pl.col(author_col).is_not_null()
-            & pl.col(paper_col).is_not_null()
+            & pl.col(pa_paper_col).is_not_null()
             & pl.col(year_col).is_not_null()
         )
 
     out = joined.group_by([author_col, year_col]).agg(
-        pl.col(paper_col).n_unique().cast(pl.UInt32).alias("yearly_productivity")
+        pl.col(pa_paper_col).n_unique().cast(pl.UInt32).alias("yearly_productivity")
     )
     return _preserve_frame_type(out, paper_authors, papers, output=output)
 
@@ -126,7 +137,7 @@ def author_career_span(
     *,
     inclusive: bool = False,
     author_col: str = Cols.AUTHOR_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     output: OutputPath | None = None,
 ) -> Frame:
@@ -138,20 +149,23 @@ def author_career_span(
     pa_lf = _to_lazy(paper_authors)
 
     if papers is not None:
+        pa_paper_col, p_paper_col = resolve_table_cols(
+            paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
+        )
         p_lf = _to_lazy(papers)
-        _require_columns(pa_lf, [author_col, paper_col], table_name="paper_authors")
-        _require_columns(p_lf, [paper_col, year_col], table_name="papers")
+        _require_columns(pa_lf, [author_col, pa_paper_col], table_name="paper_authors")
+        _require_columns(p_lf, [p_paper_col, year_col], table_name="papers")
         pa_clean = (
-            pa_lf.select(pl.col(author_col), pl.col(paper_col))
-            .filter(pl.col(author_col).is_not_null() & pl.col(paper_col).is_not_null())
-            .unique(subset=[author_col, paper_col])
+            pa_lf.select(pl.col(author_col), pl.col(pa_paper_col))
+            .filter(pl.col(author_col).is_not_null() & pl.col(pa_paper_col).is_not_null())
+            .unique(subset=[author_col, pa_paper_col])
         )
         p_clean = (
-            p_lf.select(pl.col(paper_col), pl.col(year_col))
-            .filter(pl.col(paper_col).is_not_null() & pl.col(year_col).is_not_null())
-            .unique(subset=[paper_col])
+            p_lf.select(pl.col(p_paper_col).alias("_p_join"), pl.col(year_col))
+            .filter(pl.col("_p_join").is_not_null() & pl.col(year_col).is_not_null())
+            .unique(subset=["_p_join"])
         )
-        joined = pa_clean.join(p_clean, on=paper_col, how="inner")
+        joined = pa_clean.join(p_clean, left_on=pa_paper_col, right_on="_p_join", how="inner")
     else:
         _require_columns(pa_lf, [author_col, year_col], table_name="paper_authors")
         joined = pa_lf.select(pl.col(author_col), pl.col(year_col)).filter(
@@ -184,7 +198,7 @@ def author_top_field(
     *,
     fractional_field_counts: bool = False,
     author_col: str = Cols.AUTHOR_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     field_col: str = Cols.FIELD_ID,
     output: OutputPath | None = None,
 ) -> Frame:
@@ -194,32 +208,35 @@ def author_top_field(
     to each of its assigned fields; otherwise each ``(paper, field)`` contributes ``1.0``.
     Returns ``(author_id, field_id, field_weight)``.
     """
+    pa_paper_col, pf_paper_col = resolve_table_cols(
+        paper_col, ("paper_authors", "paper_fields"), default=Cols.PAPER_ID
+    )
     pa_lf = _to_lazy(paper_authors)
     pf_lf = _to_lazy(paper_fields)
 
-    _require_columns(pa_lf, [author_col, paper_col], table_name="paper_authors")
-    _require_columns(pf_lf, [paper_col, field_col], table_name="paper_fields")
+    _require_columns(pa_lf, [author_col, pa_paper_col], table_name="paper_authors")
+    _require_columns(pf_lf, [pf_paper_col, field_col], table_name="paper_fields")
 
     pa_clean = (
-        pa_lf.select(pl.col(author_col), pl.col(paper_col))
-        .filter(pl.col(author_col).is_not_null() & pl.col(paper_col).is_not_null())
-        .unique(subset=[author_col, paper_col])
+        pa_lf.select(pl.col(author_col), pl.col(pa_paper_col))
+        .filter(pl.col(author_col).is_not_null() & pl.col(pa_paper_col).is_not_null())
+        .unique(subset=[author_col, pa_paper_col])
     )
     pf_clean = (
-        pf_lf.select(pl.col(paper_col), pl.col(field_col))
-        .filter(pl.col(paper_col).is_not_null() & pl.col(field_col).is_not_null())
-        .unique(subset=[paper_col, field_col])
+        pf_lf.select(pl.col(pf_paper_col).alias("_pf_join"), pl.col(field_col))
+        .filter(pl.col("_pf_join").is_not_null() & pl.col(field_col).is_not_null())
+        .unique(subset=["_pf_join", field_col])
     )
 
     if fractional_field_counts:
         pf_weighted = pf_clean.with_columns(
-            (1.0 / pl.len().over(paper_col).cast(pl.Float64)).alias("_w")
+            (1.0 / pl.len().over("_pf_join").cast(pl.Float64)).alias("_w")
         )
     else:
         pf_weighted = pf_clean.with_columns(pl.lit(1.0, dtype=pl.Float64).alias("_w"))
 
     field_totals = (
-        pa_clean.join(pf_weighted, on=paper_col, how="inner")
+        pa_clean.join(pf_weighted, left_on=pa_paper_col, right_on="_pf_join", how="inner")
         .group_by([author_col, field_col])
         .agg(pl.col("_w").sum().alias("field_weight"))
     )
@@ -239,16 +256,19 @@ def _collect_author_citations(
     papers: Frame | None,
     *,
     author_col: str,
-    paper_col: str,
+    paper_col: ColSpec,
     citation_col: str,
 ) -> pl.DataFrame:
     """Collect deduplicated ``(author_col, _cit)`` via streaming Polars for impact indices."""
     pa_lf = _to_lazy(paper_authors)
 
     if papers is not None:
+        pa_paper_col, p_paper_col = resolve_table_cols(
+            paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
+        )
         p_lf = _to_lazy(papers)
-        _require_columns(pa_lf, [author_col, paper_col], table_name="paper_authors")
-        p_schema = _require_columns(p_lf, [paper_col], table_name="papers")
+        _require_columns(pa_lf, [author_col, pa_paper_col], table_name="paper_authors")
+        p_schema = _require_columns(p_lf, [p_paper_col], table_name="papers")
         resolved_cit = _resolve_column(
             p_schema,
             citation_col,
@@ -257,21 +277,22 @@ def _collect_author_citations(
             table_name="papers",
         )
         pa_clean = (
-            pa_lf.select(pl.col(author_col), pl.col(paper_col))
-            .filter(pl.col(author_col).is_not_null() & pl.col(paper_col).is_not_null())
-            .unique(subset=[author_col, paper_col])
+            pa_lf.select(pl.col(author_col), pl.col(pa_paper_col))
+            .filter(pl.col(author_col).is_not_null() & pl.col(pa_paper_col).is_not_null())
+            .unique(subset=[author_col, pa_paper_col])
         )
         p_clean = (
-            p_lf.select(pl.col(paper_col), pl.col(resolved_cit).alias("_cit"))
-            .filter(pl.col(paper_col).is_not_null())
-            .unique(subset=[paper_col], keep="last")
+            p_lf.select(pl.col(p_paper_col).alias("_p_join"), pl.col(resolved_cit).alias("_cit"))
+            .filter(pl.col("_p_join").is_not_null())
+            .unique(subset=["_p_join"], keep="last")
         )
         return (
-            pa_clean.join(p_clean, on=paper_col, how="inner")
+            pa_clean.join(p_clean, left_on=pa_paper_col, right_on="_p_join", how="inner")
             .select(pl.col(author_col), pl.col("_cit"))
             .collect(engine="streaming")
         )
 
+    (pa_paper_col,) = resolve_table_cols(paper_col, ("paper_authors",), default=Cols.PAPER_ID)
     pa_schema = _require_columns(pa_lf, [author_col], table_name="paper_authors")
     resolved_cit = _resolve_column(
         pa_schema,
@@ -280,15 +301,15 @@ def _collect_author_citations(
         fallbacks=(Cols.CITED_BY_COUNT,),
         table_name="paper_authors",
     )
-    if paper_col in pa_schema:
+    if pa_paper_col in pa_schema:
         return (
             pa_lf.select(
                 pl.col(author_col),
-                pl.col(paper_col),
+                pl.col(pa_paper_col),
                 pl.col(resolved_cit).alias("_cit"),
             )
-            .filter(pl.col(author_col).is_not_null() & pl.col(paper_col).is_not_null())
-            .unique(subset=[author_col, paper_col], keep="last")
+            .filter(pl.col(author_col).is_not_null() & pl.col(pa_paper_col).is_not_null())
+            .unique(subset=[author_col, pa_paper_col], keep="last")
             .select(pl.col(author_col), pl.col("_cit"))
             .collect(engine="streaming")
         )
@@ -305,7 +326,7 @@ def h_index(
     papers: Frame | None = None,
     *,
     author_col: str = Cols.AUTHOR_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     citation_col: str = "citation_count",
     output: OutputPath | None = None,
 ) -> pl.DataFrame:
@@ -323,7 +344,11 @@ def h_index(
         citation_col=citation_col,
     )
     tbl = core.compute_h_index(df[author_col], df["_cit"])
-    return finalize_output(_to_df(tbl, {"entity_id": author_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"entity_id": author_col}),
+        output,
+        inputs=(paper_authors, papers),
+    )
 
 
 def g_index(
@@ -331,7 +356,7 @@ def g_index(
     papers: Frame | None = None,
     *,
     author_col: str = Cols.AUTHOR_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     citation_col: str = "citation_count",
     output: OutputPath | None = None,
 ) -> pl.DataFrame:
@@ -348,7 +373,11 @@ def g_index(
         citation_col=citation_col,
     )
     tbl = core.compute_g_index(df[author_col], df["_cit"])
-    return finalize_output(_to_df(tbl, {"entity_id": author_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"entity_id": author_col}),
+        output,
+        inputs=(paper_authors, papers),
+    )
 
 
 def c_index(
@@ -356,7 +385,7 @@ def c_index(
     papers: Frame | None = None,
     *,
     author_col: str = Cols.AUTHOR_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     citation_col: str = "citation_count",
     output: OutputPath | None = None,
 ) -> pl.DataFrame:
@@ -373,7 +402,11 @@ def c_index(
         citation_col=citation_col,
     )
     tbl = core.compute_c_index(df[author_col], df["_cit"])
-    return finalize_output(_to_df(tbl, {"entity_id": author_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"entity_id": author_col}),
+        output,
+        inputs=(paper_authors, papers),
+    )
 
 
 def p_index(
@@ -381,7 +414,7 @@ def p_index(
     papers: Frame | None = None,
     *,
     author_col: str = Cols.AUTHOR_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     citation_col: str = "citation_count",
     output: OutputPath | None = None,
 ) -> pl.DataFrame:
@@ -398,7 +431,11 @@ def p_index(
         citation_col=citation_col,
     )
     tbl = core.compute_p_index(df[author_col], df["_cit"])
-    return finalize_output(_to_df(tbl, {"entity_id": author_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"entity_id": author_col}),
+        output,
+        inputs=(paper_authors, papers),
+    )
 
 
 def q_factor(
@@ -408,7 +445,7 @@ def q_factor(
     baseline: QFactorBaseline = "global_mean",
     mu_p: float | None = None,
     author_col: str = Cols.AUTHOR_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     citation_col: str = "citation_count",
     output: OutputPath | None = None,
 ) -> pl.DataFrame:
@@ -430,7 +467,11 @@ def q_factor(
         baseline=baseline,
         mu_p=mu_p,
     )
-    return finalize_output(_to_df(tbl, {"entity_id": author_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"entity_id": author_col}),
+        output,
+        inputs=(paper_authors, papers),
+    )
 
 
 def career_hotstreak(
@@ -447,7 +488,7 @@ def career_hotstreak(
     window_fraction: float = 0.1,
     grid_points: int = 33,
     author_col: str = Cols.AUTHOR_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     citation_col: str = "citation_count",
     output: OutputPath | None = None,
@@ -467,9 +508,12 @@ def career_hotstreak(
     pa_lf = _to_lazy(paper_authors)
 
     if papers is not None:
+        pa_paper_col, p_paper_col = resolve_table_cols(
+            paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
+        )
         p_lf = _to_lazy(papers)
-        _require_columns(pa_lf, [author_col, paper_col], table_name="paper_authors")
-        p_schema = _require_columns(p_lf, [paper_col, year_col], table_name="papers")
+        _require_columns(pa_lf, [author_col, pa_paper_col], table_name="paper_authors")
+        p_schema = _require_columns(p_lf, [p_paper_col, year_col], table_name="papers")
         resolved_cit = _resolve_column(
             p_schema,
             citation_col,
@@ -478,28 +522,33 @@ def career_hotstreak(
             table_name="papers",
         )
         pa_clean = (
-            pa_lf.select(pl.col(author_col), pl.col(paper_col))
-            .filter(pl.col(author_col).is_not_null() & pl.col(paper_col).is_not_null())
-            .unique(subset=[author_col, paper_col])
+            pa_lf.select(pl.col(author_col), pl.col(pa_paper_col))
+            .filter(pl.col(author_col).is_not_null() & pl.col(pa_paper_col).is_not_null())
+            .unique(subset=[author_col, pa_paper_col])
         )
         p_clean = (
             p_lf.select(
-                pl.col(paper_col),
+                pl.col(p_paper_col).alias("_p_join"),
                 pl.col(year_col),
                 pl.col(resolved_cit).cast(pl.Float64).fill_null(0.0).alias("_cit"),
             )
-            .filter(pl.col(paper_col).is_not_null() & pl.col(year_col).is_not_null())
-            .unique(subset=[paper_col], keep="last")
+            .filter(pl.col("_p_join").is_not_null() & pl.col(year_col).is_not_null())
+            .unique(subset=["_p_join"], keep="last")
         )
         df = (
-            pa_clean.join(p_clean, on=paper_col, how="inner")
-            .select(pl.col(author_col), pl.col(paper_col), pl.col(year_col), pl.col("_cit"))
+            pa_clean.join(p_clean, left_on=pa_paper_col, right_on="_p_join", how="inner")
+            .select(
+                pl.col(author_col), pl.col(pa_paper_col), pl.col(year_col), pl.col("_cit")
+            )
             .collect(engine="streaming")
         )
     else:
+        (pa_paper_col,) = resolve_table_cols(
+            paper_col, ("paper_authors",), default=Cols.PAPER_ID
+        )
         pa_schema = _require_columns(
             pa_lf,
-            [author_col, paper_col, year_col],
+            [author_col, pa_paper_col, year_col],
             table_name="paper_authors",
         )
         resolved_cit = _resolve_column(
@@ -512,22 +561,22 @@ def career_hotstreak(
         df = (
             pa_lf.select(
                 pl.col(author_col),
-                pl.col(paper_col),
+                pl.col(pa_paper_col),
                 pl.col(year_col),
                 pl.col(resolved_cit).cast(pl.Float64).fill_null(0.0).alias("_cit"),
             )
             .filter(
                 pl.col(author_col).is_not_null()
-                & pl.col(paper_col).is_not_null()
+                & pl.col(pa_paper_col).is_not_null()
                 & pl.col(year_col).is_not_null()
             )
-            .unique(subset=[author_col, paper_col], keep="last")
+            .unique(subset=[author_col, pa_paper_col], keep="last")
             .collect(engine="streaming")
         )
 
     authors_tbl, streaks_tbl = core.career_hotstreak(
         df[author_col],
-        df[paper_col],
+        df[pa_paper_col],
         df[year_col],
         df["_cit"],
         max_k=max_k,
@@ -546,6 +595,7 @@ def career_hotstreak(
             streaks=_to_df(streaks_tbl, {"author_id": author_col}),
         ),
         output,
+        inputs=(paper_authors, papers),
     )
 
 
@@ -586,7 +636,11 @@ def yearly_productivity_trajectory(
         df[resolved_count],
         fill_missing_years=fill_missing_years,
     )
-    return finalize_output(_to_df(tbl, {"author_id": author_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"author_id": author_col}),
+        output,
+        inputs=(yearly_counts,),
+    )
 
 
 def pivot_score(
@@ -602,7 +656,7 @@ def pivot_score(
     idf_smooth: bool = True,
     item_weights: Frame | None = None,
     author_col: str = Cols.AUTHOR_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     item_paper_col: str | None = None,
     item_col: str | None = None,
@@ -619,16 +673,28 @@ def pivot_score(
     cosine_similarity]``.
     """
     core = _get_core()
+    pi_paper_from_spec: str | None = None
+    if (isinstance(paper_col, (tuple, list)) and len(paper_col) == 3) or (
+        isinstance(paper_col, Mapping) and "paper_items" in paper_col
+    ):
+        pa_paper_col, p_paper_col, pi_paper_from_spec = resolve_table_cols(
+            paper_col, ("paper_authors", "papers", "paper_items"), default=Cols.PAPER_ID
+        )
+    else:
+        pa_paper_col, p_paper_col = resolve_table_cols(
+            paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
+        )
+
     pa_df = _collect_columns(
         paper_authors,
-        [author_col, paper_col],
-        non_null=[author_col, paper_col],
+        [author_col, pa_paper_col],
+        non_null=[author_col, pa_paper_col],
         table_name="paper_authors",
     )
     p_df = _collect_columns(
         papers,
-        [paper_col, year_col],
-        non_null=[paper_col],
+        [p_paper_col, year_col],
+        non_null=[p_paper_col],
         table_name="papers",
     )
 
@@ -636,13 +702,17 @@ def pivot_score(
     pi_names = set(pi_schema.names())
     if item_paper_col is not None:
         resolved_pi_paper = item_paper_col
-    elif paper_col in pi_names:
-        resolved_pi_paper = paper_col
+    elif pi_paper_from_spec is not None:
+        resolved_pi_paper = pi_paper_from_spec
+    elif pa_paper_col in pi_names:
+        resolved_pi_paper = pa_paper_col
+    elif p_paper_col in pi_names:
+        resolved_pi_paper = p_paper_col
     elif Cols.CITING_PAPER_ID in pi_names:
         resolved_pi_paper = Cols.CITING_PAPER_ID
     else:
         raise SchemaValidationError(
-            f"Table 'paper_items' missing paper column ('{paper_col}' or "
+            f"Table 'paper_items' missing paper column ('{pa_paper_col}' or "
             f"'{Cols.CITING_PAPER_ID}'); available: {sorted(pi_names)}"
         )
 
@@ -697,8 +767,8 @@ def pivot_score(
 
     tbl = core.pivot_score(
         pa_df[author_col],
-        pa_df[paper_col],
-        p_df[paper_col],
+        pa_df[pa_paper_col],
+        p_df[p_paper_col],
         p_df[year_col],
         pi_df[resolved_pi_paper],
         pi_df[resolved_item],
@@ -714,9 +784,10 @@ def pivot_score(
     return finalize_output(
         _to_df(
             tbl,
-            {"author_id": author_col, "paper_id": paper_col, "year": year_col},
+            {"author_id": author_col, "paper_id": pa_paper_col, "year": year_col},
         ),
         output,
+        inputs=(paper_authors, papers, paper_items, item_weights),
     )
 
 
@@ -732,7 +803,7 @@ def career_cociting_network_topics(
     seed: int | None = None,
     null_shuffles: int = 0,
     author_col: str = Cols.AUTHOR_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     citing_col: str = Cols.CITING_PAPER_ID,
     cited_col: str = Cols.CITED_PAPER_ID,
     year_col: str = Cols.YEAR,
@@ -752,10 +823,13 @@ def career_cociting_network_topics(
     (for example ``result.parquet`` and ``result.authors.parquet``).
     """
     core = _get_core()
+    pa_paper_col, p_paper_col = resolve_table_cols(
+        paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
+    )
     pa_df = _collect_columns(
         paper_authors,
-        [author_col, paper_col],
-        non_null=[author_col, paper_col],
+        [author_col, pa_paper_col],
+        non_null=[author_col, pa_paper_col],
         table_name="paper_authors",
     )
     refs_df = _collect_columns(
@@ -766,8 +840,8 @@ def career_cociting_network_topics(
     )
     p_df = _collect_columns(
         papers,
-        [paper_col, year_col],
-        non_null=[paper_col],
+        [p_paper_col, year_col],
+        non_null=[p_paper_col],
         table_name="papers",
     )
     focus_series = (
@@ -783,10 +857,10 @@ def career_cociting_network_topics(
 
     papers_tbl, authors_tbl = core.career_cociting_network_topics(
         pa_df[author_col],
-        pa_df[paper_col],
+        pa_df[pa_paper_col],
         refs_df[citing_col],
         refs_df[cited_col],
-        p_df[paper_col],
+        p_df[p_paper_col],
         p_df[year_col],
         focus_author_ids=focus_series,
         min_shared_refs=min_shared_refs,
@@ -799,11 +873,12 @@ def career_cociting_network_topics(
         CareerTopicsResult(
             papers=_to_df(
                 papers_tbl,
-                {"author_id": author_col, "paper_id": paper_col, "year": year_col},
+                {"author_id": author_col, "paper_id": pa_paper_col, "year": year_col},
             ),
             authors=_to_df(authors_tbl, {"author_id": author_col}),
         ),
         output,
+        inputs=(paper_authors, paper_refs, papers, focus_author_ids),
     )
 
 

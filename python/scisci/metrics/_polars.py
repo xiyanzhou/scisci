@@ -9,10 +9,13 @@ from typing import Any, TypeAlias
 import polars as pl
 
 from scisci.io.tabular import (
+    ColSpec,
     OutputPath,
     TableInput,
     finalize_output,
+    is_pandas_frame,
     is_table_source,
+    resolve_table_cols,
     scan_table,
     write_table,
 )
@@ -39,8 +42,9 @@ def _preserve_frame_type(
     """Return a lazy result when any input is lazy, else stream-collect (and write ``output``).
 
     Laziness rule: a ``polars.LazyFrame`` input keeps the result lazy (the output file is
-    still written eagerly when ``output`` is given); every other input form (``DataFrame``,
-    PyArrow/pandas table, file path, glob, directory, or list of paths) yields an eager
+    still written eagerly when ``output`` is given); a ``pandas.DataFrame`` input returns a
+    ``pandas.DataFrame`` after writing ``output``; every other input form (``DataFrame``,
+    PyArrow table, file path, glob, directory, or list of paths) yields an eager
     ``polars.DataFrame`` collected with the streaming engine.
     """
     if any(isinstance(inp, pl.LazyFrame) for inp in inputs):
@@ -49,9 +53,7 @@ def _preserve_frame_type(
             return df.lazy()
         return result
     df = result.collect(engine="streaming")
-    if output is not None:
-        write_table(df, output)
-    return df
+    return finalize_output(df, output, inputs=inputs)
 
 
 def _require_columns(
@@ -148,6 +150,7 @@ def _focus_ids_lazy(
 
 
 __all__ = [
+    "ColSpec",
     "Frame",
     "OutputPath",
     "TableInput",
@@ -159,6 +162,8 @@ __all__ = [
     "_resolve_metric_col",
     "_to_lazy",
     "finalize_output",
+    "is_pandas_frame",
+    "resolve_table_cols",
     "scan_table",
     "write_table",
 ]

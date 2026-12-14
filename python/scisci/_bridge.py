@@ -14,12 +14,15 @@ from typing import Any, TypeAlias, TypedDict
 import polars as pl
 
 from scisci.io.tabular import (
+    ColSpec,
     OutputPath,
     PathLikeStr,
     TableInput,
     finalize_output,
+    is_pandas_frame,
     is_table_source,
     read_table,
+    resolve_table_cols,
     scan_table,
     write_table,
 )
@@ -272,6 +275,7 @@ def _to_df(table: Any, rename: Mapping[str, str] | None = None) -> pl.DataFrame:
 
 __all__ = [
     "ClusteringMeta",
+    "ColSpec",
     "ComponentsMeta",
     "ConvergenceMeta",
     "Frame",
@@ -292,7 +296,9 @@ __all__ = [
     "_to_df",
     "_to_lazy",
     "finalize_output",
+    "is_pandas_frame",
     "read_table",
+    "resolve_table_cols",
     "scan_table",
     "write_table",
 ]

@@ -10,10 +10,11 @@ straight to disk with an ``output=`` path whose suffix selects the file format.
 
 from __future__ import annotations
 
+import dataclasses
 import glob as _glob
 import gzip
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import IO, Any, Literal, TypeAlias, TypeVar, cast
 
@@ -24,6 +25,7 @@ import pyarrow.dataset as pa_ds
 PathLikeStr: TypeAlias = str | os.PathLike[str]
 OutputPath: TypeAlias = str | os.PathLike[str]
 TableInput: TypeAlias = pl.LazyFrame | pl.DataFrame | PathLikeStr | Sequence[PathLikeStr] | Any
+ColSpec: TypeAlias = str | tuple[str, ...] | Mapping[str, str]
 
 TabularFormat = Literal["parquet", "ipc", "csv", "tsv", "ndjson"]
 
@@ -348,62 +350,157 @@ def _frame_components(result: Any) -> list[tuple[str, pl.DataFrame | pl.LazyFram
     return components
 
 
-def finalize_output(result: T, output: OutputPath | None = None) -> T:
+def is_pandas_frame(obj: Any) -> bool:
+    """Return ``True`` when ``obj`` is a ``pandas.DataFrame`` without importing pandas."""
+    cls = type(obj)
+    return (cls.__module__ == "pandas" or cls.__module__.startswith("pandas.")) and (
+        cls.__name__ == "DataFrame"
+    )
+
+
+def resolve_table_cols(
+    col_spec: ColSpec,
+    table_names: Sequence[str],
+    *,
+    default: str | None = None,
+) -> tuple[str, ...]:
+    """Resolve a per-table column specification across ``table_names``.
+
+    Accepts a single column name (applied to all tables), a tuple/sequence of names
+    matching ``len(table_names)``, or a ``{table_name: col_name}`` mapping.
+    """
+    n = len(table_names)
+    if isinstance(col_spec, str):
+        return (col_spec,) * n
+    if isinstance(col_spec, Mapping):
+        resolved: list[str] = []
+        missing: list[str] = []
+        for name in table_names:
+            if name in col_spec:
+                val = col_spec[name]
+                if not isinstance(val, str):
+                    raise TypeError(
+                        f"Column name for table {name!r} must be str, got {type(val).__name__!r}"
+                    )
+                resolved.append(val)
+            elif default is not None:
+                resolved.append(default)
+            else:
+                missing.append(name)
+        if missing:
+            raise ValueError(
+                f"Column mapping missing key(s) {missing}; expected keys: {list(table_names)}"
+            )
+        return tuple(resolved)
+    if isinstance(col_spec, Sequence) and not isinstance(col_spec, (bytes, bytearray)):
+        if len(col_spec) != n:
+            raise ValueError(
+                f"Expected {n} column name(s) for tables {list(table_names)}, "
+                f"got {len(col_spec)}: {list(col_spec)!r}"
+            )
+        for item in col_spec:
+            if not isinstance(item, str):
+                raise TypeError(
+                    f"Column names in sequence must be str, got {type(item).__name__!r}"
+                )
+        return tuple(col_spec)
+    raise TypeError(
+        f"Column specification must be str, tuple[str, ...], or Mapping[str, str], "
+        f"got {type(col_spec).__name__!r}"
+    )
+
+
+def _to_pandas_result(result: T) -> T:
+    """Convert Polars DataFrame(s) inside ``result`` to ``pandas.DataFrame``."""
+    if isinstance(result, pl.DataFrame):
+        return cast("T", result.to_pandas())
+    if isinstance(result, tuple) and hasattr(result, "_fields"):
+        converted = tuple(v.to_pandas() if isinstance(v, pl.DataFrame) else v for v in result)
+        return cast("T", type(result)(*converted))
+    if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], pl.DataFrame):
+        return cast("T", (result[0].to_pandas(), result[1]))
+    if dataclasses.is_dataclass(result) and not isinstance(result, type):
+        updates = {
+            f.name: getattr(result, f.name).to_pandas()
+            for f in dataclasses.fields(result)
+            if isinstance(getattr(result, f.name), pl.DataFrame)
+        }
+        if updates:
+            return cast("T", dataclasses.replace(result, **updates))
+    return result
+
+
+def finalize_output(
+    result: T,
+    output: OutputPath | None = None,
+    *,
+    inputs: Sequence[Any] = (),
+) -> T:
     """Write the tabular part of ``result`` to ``output`` (if given) and return ``result``.
 
     Handles:
 
-    - ``DataFrame``: written and returned unchanged.
+    - ``DataFrame``: written and returned unchanged (or converted to ``pandas.DataFrame``
+      when any entry in ``inputs`` is a ``pandas.DataFrame`` and none is a ``LazyFrame``).
     - ``LazyFrame``: written eagerly and returned re-wrapped as a ``LazyFrame`` over the
       written data, so lazy callers keep a lazy result.
-    - ``(frame, meta)`` tuples: the frame is written, the tuple is returned unchanged.
-    - ``NamedTuple`` results such as
+    - ``(frame, meta)`` tuples: the frame is written, the tuple is returned unchanged (with
+      ``frame`` converted to ``pandas.DataFrame`` on pandas input).
+    - ``NamedTuple`` / dataclass results such as
       :class:`~scisci.metrics.author.HotStreakResult` with several frame fields: the first
       (primary) table is written to ``output`` itself, and each subsequent table is written
       beside it with its field name inserted before the suffix (for example
-      ``streaks.parquet`` plus ``streaks.authors.parquet`` for a primary output of
+      ``streaks.parquet`` plus ``streaks.streaks.parquet`` for a primary output of
       ``streaks.parquet``).
     - Objects exposing a ``summary`` or ``author_summary`` DataFrame.
 
     ``output`` is ignored for any other result type.
     """
-    if output is None:
-        return result
-    if isinstance(result, pl.DataFrame):
-        write_table(result, output)
-        return result
-    if isinstance(result, pl.LazyFrame):
-        return cast("T", write_table(result, output).lazy())
-    components = _frame_components(result)
-    if components:
-        for index, (label, frame) in enumerate(components):
-            write_table(frame, output if index == 0 else _suffixed_output(output, label))
-        return result
+    out_result: T = result
+    if output is not None:
+        if isinstance(result, pl.DataFrame):
+            write_table(result, output)
+        elif isinstance(result, pl.LazyFrame):
+            out_result = cast("T", write_table(result, output).lazy())
+        else:
+            components = _frame_components(result)
+            if components:
+                for index, (label, frame) in enumerate(components):
+                    write_table(frame, output if index == 0 else _suffixed_output(output, label))
+            elif (
+                isinstance(result, tuple)
+                and len(result) == 2
+                and isinstance(result[0], (pl.DataFrame, pl.LazyFrame))
+            ):
+                write_table(result[0], output)
+            else:
+                summary = getattr(result, "summary", None)
+                if isinstance(summary, pl.DataFrame):
+                    write_table(summary, output)
+                else:
+                    author_summary = getattr(result, "author_summary", None)
+                    if isinstance(author_summary, pl.DataFrame):
+                        write_table(author_summary, output)
+
     if (
-        isinstance(result, tuple)
-        and len(result) == 2
-        and isinstance(result[0], (pl.DataFrame, pl.LazyFrame))
+        inputs
+        and any(is_pandas_frame(inp) for inp in inputs)
+        and not any(isinstance(inp, pl.LazyFrame) for inp in inputs)
     ):
-        write_table(result[0], output)
-        return result
-    summary = getattr(result, "summary", None)
-    if isinstance(summary, pl.DataFrame):
-        write_table(summary, output)
-        return result
-    author_summary = getattr(result, "author_summary", None)
-    if isinstance(author_summary, pl.DataFrame):
-        write_table(author_summary, output)
-        return result
-    return result
+        return _to_pandas_result(out_result)
+    return out_result
 
 
 __all__ = [
+    "ColSpec",
     "OutputPath",
     "PathLikeStr",
     "TableInput",
     "finalize_output",
+    "is_pandas_frame",
     "is_table_source",
     "read_table",
+    "resolve_table_cols",
     "scan_table",
     "write_table",
 ]

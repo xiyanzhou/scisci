@@ -23,7 +23,7 @@ Compute disruption scores directly from Parquet files with custom column names a
 ```python
 import scisci
 
-disruption = scisci.metrics.disruption_index(
+disruption = scisci.disruption_index(
     "data/paper_refs/*.parquet",
     "data/papers.parquet",
     citing_col="citing_work_id",
@@ -36,7 +36,7 @@ disruption = scisci.metrics.disruption_index(
 Identify top-percentile hit papers from a CSV file, aggregate them by author, build a weighted co-authorship network, and compute PageRank:
 
 ```python
-hits = scisci.metrics.hit_papers(
+hits = scisci.hit_papers(
     "data/papers.csv",
     citation_col="n_cites",
     paper_col="work_id",
@@ -44,7 +44,7 @@ hits = scisci.metrics.hit_papers(
     percentiles=(0.01, 0.10),
 )
 
-author_impact = scisci.metrics.group_impact_summary(
+author_impact = scisci.group_impact_summary(
     hits,
     "data/paper_authors.tsv",
     group_col="researcher_id",
@@ -52,7 +52,7 @@ author_impact = scisci.metrics.group_impact_summary(
     output="out/author_impact.csv",
 )
 
-scisci.networks.coauthorship_network(
+scisci.coauthorship_network(
     "data/paper_authors.tsv",
     author_col="researcher_id",
     paper_col="work_id",
@@ -60,8 +60,10 @@ scisci.networks.coauthorship_network(
     output="out/coauthor_edges.parquet",
 )
 
-centrality = scisci.networks.sparse_pagerank("out/coauthor_edges.parquet")
+centrality = scisci.sparse_pagerank("out/coauthor_edges.parquet")
 ```
+
+All functions are available at the top level (`scisci.<name>`) as well as under `scisci.metrics` and `scisci.networks`.
 
 ## Metrics and networks
 
@@ -85,9 +87,9 @@ All indicators up to `journal_yearly_productivity` are in `scisci.metrics`; the 
 
 ## Files, columns, and outputs
 
-Table arguments accept a file path, glob pattern, directory, list of paths, or a Polars, pandas, or PyArrow table. Supported file formats are Parquet (`.parquet`, `.pq`), CSV (`.csv`, `.txt`), TSV (`.tsv`, `.tab`), Arrow IPC (`.ipc`, `.arrow`, `.feather`), and NDJSON (`.ndjson`, `.jsonl`), including `.gz` compressed text files.
+Table arguments accept a file path, glob pattern, directory, list of paths, or a Polars, pandas, or PyArrow table. Passing a `pandas.DataFrame` returns a `pandas.DataFrame`. Supported file formats are Parquet (`.parquet`, `.pq`), CSV (`.csv`, `.txt`), TSV (`.tsv`, `.tab`), Arrow IPC (`.ipc`, `.arrow`, `.feather`), and NDJSON (`.ndjson`, `.jsonl`), including `.gz` compressed text files.
 
-Use column arguments such as `paper_col`, `year_col`, `author_col`, `citing_col`, `cited_col`, `field_col`, `source_col`, `citation_col`, and `embedding_col` to match your own schema. To save the result table, pass a file path to `output` (`.csv`, `.tsv`, `.parquet`, `.ipc`, or `.ndjson`); the function writes the file and still returns the DataFrame.
+Use column arguments such as `paper_col`, `year_col`, `author_col`, `citing_col`, `cited_col`, `field_col`, `source_col`, `citation_col`, and `embedding_col` to match your own schema; when two tables use different ID column names, multi-table functions accept a pair such as `paper_col=("left_col", "right_col")`. To save the result table, pass a file path to `output` (`.csv`, `.tsv`, `.parquet`, `.ipc`, or `.ndjson`); the function writes the file and still returns the DataFrame.
 
 ## Documentation
 

@@ -13,7 +13,15 @@ from typing import Any, Literal
 
 import polars as pl
 
-from scisci._bridge import OutputPath, _get_core, _schema_of, _to_df, finalize_output
+from scisci._bridge import (
+    ColSpec,
+    OutputPath,
+    _get_core,
+    _schema_of,
+    _to_df,
+    finalize_output,
+    resolve_table_cols,
+)
 from scisci.metrics._polars import (
     Frame,
     _focus_ids_lazy,
@@ -59,41 +67,46 @@ def journal_yearly_productivity(
     *,
     paper_sources: Frame | None = None,
     source_col: str = Cols.SOURCE_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     output: OutputPath | None = None,
 ) -> Frame:
-    """Compute distinct publication count per ``(source_id, year)``.
-    """
+    """Compute distinct publication count per ``(source_id, year)``."""
     p_lf = _to_lazy(papers)
 
     if paper_sources is not None:
+        p_paper_col, ps_paper_col = resolve_table_cols(
+            paper_col, ("papers", "paper_sources"), default=Cols.PAPER_ID
+        )
         ps_lf = _to_lazy(paper_sources)
-        _require_columns(p_lf, [paper_col, year_col], table_name="papers")
-        _require_columns(ps_lf, [paper_col, source_col], table_name="paper_sources")
+        _require_columns(p_lf, [p_paper_col, year_col], table_name="papers")
+        _require_columns(ps_lf, [ps_paper_col, source_col], table_name="paper_sources")
         p_clean = (
-            p_lf.select(pl.col(paper_col), pl.col(year_col))
-            .filter(pl.col(paper_col).is_not_null() & pl.col(year_col).is_not_null())
-            .unique(subset=[paper_col])
+            p_lf.select(pl.col(p_paper_col).alias("_p_join"), pl.col(year_col))
+            .filter(pl.col("_p_join").is_not_null() & pl.col(year_col).is_not_null())
+            .unique(subset=["_p_join"])
         )
         ps_clean = (
-            ps_lf.select(pl.col(paper_col), pl.col(source_col))
-            .filter(pl.col(paper_col).is_not_null() & pl.col(source_col).is_not_null())
-            .unique(subset=[paper_col, source_col])
+            ps_lf.select(pl.col(ps_paper_col).alias("_ps_pid"), pl.col(source_col))
+            .filter(pl.col("_ps_pid").is_not_null() & pl.col(source_col).is_not_null())
+            .unique(subset=["_ps_pid", source_col])
         )
-        joined = ps_clean.join(p_clean, on=paper_col, how="inner")
+        joined = ps_clean.join(p_clean, left_on="_ps_pid", right_on="_p_join", how="inner")
+        count_col = "_ps_pid"
     else:
-        _require_columns(p_lf, [paper_col, year_col, source_col], table_name="papers")
+        (p_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
+        _require_columns(p_lf, [p_paper_col, year_col, source_col], table_name="papers")
         joined = p_lf.select(
-            pl.col(paper_col), pl.col(source_col), pl.col(year_col)
+            pl.col(p_paper_col), pl.col(source_col), pl.col(year_col)
         ).filter(
-            pl.col(paper_col).is_not_null()
+            pl.col(p_paper_col).is_not_null()
             & pl.col(source_col).is_not_null()
             & pl.col(year_col).is_not_null()
         )
+        count_col = p_paper_col
 
     out = joined.group_by([source_col, year_col]).agg(
-        pl.col(paper_col).n_unique().cast(pl.UInt32).alias("yearly_productivity")
+        pl.col(count_col).n_unique().cast(pl.UInt32).alias("yearly_productivity")
     )
     return _preserve_frame_type(out, papers, paper_sources, output=output)
 
@@ -108,7 +121,7 @@ def journal_impact_factor(
     citable_doc_types: Sequence[str] | None = None,
     eval_years: Sequence[int] | None = None,
     source_col: str = Cols.SOURCE_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     doc_type_col: str = Cols.DOC_TYPE,
     citing_col: str = Cols.CITING_PAPER_ID,
@@ -135,10 +148,18 @@ def journal_impact_factor(
     if window < 1:
         raise ValueError(f"window must be >= 1, got {window}")
 
+    if paper_sources is not None:
+        p_paper_col, ps_paper_col = resolve_table_cols(
+            paper_col, ("papers", "paper_sources"), default=Cols.PAPER_ID
+        )
+    else:
+        (p_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
+        ps_paper_col = p_paper_col
+
     p_lf = _to_lazy(papers)
     refs_lf = _to_lazy(paper_refs)
 
-    p_schema = _require_columns(p_lf, [paper_col, year_col], table_name="papers")
+    p_schema = _require_columns(p_lf, [p_paper_col, year_col], table_name="papers")
     refs_schema = _require_columns(refs_lf, [citing_col, cited_col], table_name="paper_refs")
     p_names = set(p_schema.names())
     refs_names = set(refs_schema.names())
@@ -147,24 +168,24 @@ def journal_impact_factor(
         _require_columns(p_lf, [doc_type_col], table_name="papers")
 
     # Resolve (paper_id, year, source_id[, doc_type]) for papers.
-    p_base_cols = [pl.col(paper_col), pl.col(year_col).cast(pl.Int32).alias("_pyear")]
+    p_base_cols = [pl.col(p_paper_col), pl.col(year_col).cast(pl.Int32).alias("_pyear")]
     if citable_doc_types is not None:
         p_base_cols.append(pl.col(doc_type_col).alias("_doc_type"))
 
     if paper_sources is not None:
         ps_lf = _to_lazy(paper_sources)
-        _require_columns(ps_lf, [paper_col, source_col], table_name="paper_sources")
+        _require_columns(ps_lf, [ps_paper_col, source_col], table_name="paper_sources")
         p_unique = (
             p_lf.select(p_base_cols)
-            .filter(pl.col(paper_col).is_not_null() & pl.col("_pyear").is_not_null())
-            .unique(subset=[paper_col])
+            .filter(pl.col(p_paper_col).is_not_null() & pl.col("_pyear").is_not_null())
+            .unique(subset=[p_paper_col])
         )
         ps_unique = (
-            ps_lf.select(pl.col(paper_col), pl.col(source_col))
-            .filter(pl.col(paper_col).is_not_null() & pl.col(source_col).is_not_null())
-            .unique(subset=[paper_col, source_col])
+            ps_lf.select(pl.col(ps_paper_col).alias(p_paper_col), pl.col(source_col))
+            .filter(pl.col(p_paper_col).is_not_null() & pl.col(source_col).is_not_null())
+            .unique(subset=[p_paper_col, source_col])
         )
-        venue_papers = p_unique.join(ps_unique, on=paper_col, how="inner")
+        venue_papers = p_unique.join(ps_unique, on=p_paper_col, how="inner")
     else:
         if source_col not in p_names:
             raise SchemaValidationError(
@@ -174,11 +195,11 @@ def journal_impact_factor(
         venue_papers = (
             p_lf.select(p_base_cols)
             .filter(
-                pl.col(paper_col).is_not_null()
+                pl.col(p_paper_col).is_not_null()
                 & pl.col("_pyear").is_not_null()
                 & pl.col(source_col).is_not_null()
             )
-            .unique(subset=[paper_col, source_col])
+            .unique(subset=[p_paper_col, source_col])
         )
 
     # Numerator: citations in year Y to items published in venue j within lag window.
@@ -207,7 +228,7 @@ def journal_impact_factor(
 
     all_paper_years = (
         p_lf.select(
-            pl.col(paper_col).alias("_ypid"),
+            pl.col(p_paper_col).alias("_ypid"),
             pl.col(year_col).cast(pl.Int32).alias("_yr"),
         )
         .filter(pl.col("_ypid").is_not_null() & pl.col("_yr").is_not_null())
@@ -230,7 +251,7 @@ def journal_impact_factor(
         )
 
     cited_sources = venue_papers.select(
-        pl.col(paper_col).alias("_cited_pid"),
+        pl.col(p_paper_col).alias("_cited_pid"),
         pl.col(source_col),
     ).unique(subset=["_cited_pid", source_col])
 
@@ -255,7 +276,7 @@ def journal_impact_factor(
         citable = citable.filter(pl.col("_doc_type").is_in(list(citable_doc_types)))
 
     yearly_pubs = citable.group_by([source_col, "_pyear"]).agg(
-        pl.col(paper_col).n_unique().cast(pl.UInt64).alias("_n_pubs")
+        pl.col(p_paper_col).n_unique().cast(pl.UInt64).alias("_n_pubs")
     )
 
     offsets = range(min_lag, window + 1)
@@ -366,7 +387,7 @@ def compute_rcr_from_fcr(
     calibrate_median: bool = True,
     fallback_own_jcr: bool = False,
     jcr_col: str = "jcr2",
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     citation_col: str = "citation_count",
     fcr_col: str = "fcr",
@@ -402,21 +423,29 @@ def compute_rcr_from_fcr(
     if n_bins < 2:
         raise ValueError(f"n_bins must be >= 2, got {n_bins}")
 
+    if fcr is not None:
+        p_paper_col, fcr_paper_col = resolve_table_cols(
+            paper_col, ("papers", "fcr"), default=Cols.PAPER_ID
+        )
+    else:
+        (p_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
+        fcr_paper_col = p_paper_col
+
     p_lf = _to_lazy(papers)
-    p_schema = _require_columns(p_lf, [paper_col, year_col], table_name="papers")
+    p_schema = _require_columns(p_lf, [p_paper_col, year_col], table_name="papers")
     resolved_cit = _resolve_metric_col(p_schema, citation_col, table_name="papers")
     p_names = set(p_schema.names())
 
     if fcr is not None:
         fcr_lf = _to_lazy(fcr)
-        _require_columns(fcr_lf, [paper_col, fcr_col], table_name="fcr")
+        _require_columns(fcr_lf, [fcr_paper_col, fcr_col], table_name="fcr")
         fcr_clean = (
             fcr_lf.select(
-                pl.col(paper_col),
+                pl.col(fcr_paper_col).alias(p_paper_col),
                 pl.col(fcr_col).cast(pl.Float64).alias("_fcr_joined"),
             )
-            .filter(pl.col(paper_col).is_not_null())
-            .unique(subset=[paper_col])
+            .filter(pl.col(p_paper_col).is_not_null())
+            .unique(subset=[p_paper_col])
         )
     elif fcr_col not in p_names:
         raise SchemaValidationError(
@@ -426,7 +455,7 @@ def compute_rcr_from_fcr(
         fcr_clean = None
 
     p_select: list[pl.Expr] = [
-        pl.col(paper_col),
+        pl.col(p_paper_col),
         pl.col(year_col),
         pl.col(resolved_cit).cast(pl.Float64).fill_null(0.0).alias("_c"),
     ]
@@ -438,11 +467,11 @@ def compute_rcr_from_fcr(
 
     base = (
         p_lf.select(p_select)
-        .filter(pl.col(paper_col).is_not_null() & pl.col(year_col).is_not_null())
-        .unique(subset=[paper_col])
+        .filter(pl.col(p_paper_col).is_not_null() & pl.col(year_col).is_not_null())
+        .unique(subset=[p_paper_col])
     )
     if fcr_clean is not None:
-        base = base.join(fcr_clean, on=paper_col, how="left").rename(
+        base = base.join(fcr_clean, on=p_paper_col, how="left").rename(
             {"_fcr_joined": "_fcr_raw"}
         )
 
@@ -479,10 +508,10 @@ def compute_rcr_from_fcr(
     if benchmark_paper_ids is not None:
         bench_ids = _focus_ids_lazy(
             benchmark_paper_ids,
-            id_dtype=p_schema[paper_col],
-            col_name=paper_col,
+            id_dtype=p_schema[p_paper_col],
+            col_name=p_paper_col,
         )
-        bench = bench.join(bench_ids, on=paper_col, how="semi")
+        bench = bench.join(bench_ids, on=p_paper_col, how="semi")
 
     bench_fallback = bench.group_by(year_col).agg(
         pl.col("acr").median().alias("_med_acr"),
@@ -640,7 +669,7 @@ def compute_rcr_from_fcr(
     )
 
     out = scored.select(
-        pl.col(paper_col),
+        pl.col(p_paper_col),
         pl.col(year_col),
         pl.col("acr"),
         pl.col("fcr"),
@@ -652,9 +681,7 @@ def compute_rcr_from_fcr(
         out,
         papers,
         fcr,
-        benchmark_paper_ids
-        if isinstance(benchmark_paper_ids, (pl.LazyFrame, pl.DataFrame))
-        else None,
+        benchmark_paper_ids,
         output=output,
     )
 
@@ -664,7 +691,7 @@ def journal_h_index(
     *,
     paper_sources: Frame | None = None,
     source_col: str = Cols.SOURCE_ID,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     citation_col: str = "citation_count",
     output: OutputPath | None = None,
 ) -> pl.DataFrame:
@@ -681,35 +708,39 @@ def journal_h_index(
     resolved_cit = _resolve_metric_col(p_schema, citation_col, table_name="papers")
 
     if paper_sources is not None:
+        p_paper_col, ps_paper_col = resolve_table_cols(
+            paper_col, ("papers", "paper_sources"), default=Cols.PAPER_ID
+        )
         ps_lf = _to_lazy(paper_sources)
-        _require_columns(p_lf, [paper_col], table_name="papers")
-        _require_columns(ps_lf, [paper_col, source_col], table_name="paper_sources")
+        _require_columns(p_lf, [p_paper_col], table_name="papers")
+        _require_columns(ps_lf, [ps_paper_col, source_col], table_name="paper_sources")
         p_clean = (
-            p_lf.select(pl.col(paper_col), pl.col(resolved_cit).alias("_cit"))
-            .filter(pl.col(paper_col).is_not_null())
-            .unique(subset=[paper_col], keep="last")
+            p_lf.select(pl.col(p_paper_col).alias("_p_join"), pl.col(resolved_cit).alias("_cit"))
+            .filter(pl.col("_p_join").is_not_null())
+            .unique(subset=["_p_join"], keep="last")
         )
         ps_clean = (
-            ps_lf.select(pl.col(paper_col), pl.col(source_col))
-            .filter(pl.col(paper_col).is_not_null() & pl.col(source_col).is_not_null())
-            .unique(subset=[paper_col, source_col])
+            ps_lf.select(pl.col(ps_paper_col).alias("_ps_join"), pl.col(source_col))
+            .filter(pl.col("_ps_join").is_not_null() & pl.col(source_col).is_not_null())
+            .unique(subset=["_ps_join", source_col])
         )
         df = (
-            ps_clean.join(p_clean, on=paper_col, how="inner")
+            ps_clean.join(p_clean, left_on="_ps_join", right_on="_p_join", how="inner")
             .select(pl.col(source_col), pl.col("_cit"))
             .collect(engine="streaming")
         )
     else:
+        (p_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
         _require_columns(p_lf, [source_col], table_name="papers")
-        if paper_col in p_schema:
+        if p_paper_col in p_schema:
             df = (
                 p_lf.select(
                     pl.col(source_col),
-                    pl.col(paper_col),
+                    pl.col(p_paper_col),
                     pl.col(resolved_cit).alias("_cit"),
                 )
-                .filter(pl.col(source_col).is_not_null() & pl.col(paper_col).is_not_null())
-                .unique(subset=[source_col, paper_col], keep="last")
+                .filter(pl.col(source_col).is_not_null() & pl.col(p_paper_col).is_not_null())
+                .unique(subset=[source_col, p_paper_col], keep="last")
                 .select(pl.col(source_col), pl.col("_cit"))
                 .collect(engine="streaming")
             )
@@ -721,7 +752,11 @@ def journal_h_index(
             )
 
     tbl = core.compute_h_index(df[source_col], df["_cit"])
-    return finalize_output(_to_df(tbl, {"entity_id": source_col}), output)
+    return finalize_output(
+        _to_df(tbl, {"entity_id": source_col}),
+        output,
+        inputs=(papers, paper_sources),
+    )
 
 
 __all__ = [

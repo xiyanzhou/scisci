@@ -18,6 +18,7 @@ import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
 
+import scisci
 from scisci import metrics, networks
 from scisci.schema import SchemaValidationError
 
@@ -775,3 +776,315 @@ def test_disruption_without_year_column(tmp_path: Path) -> None:
 
     with pytest.raises(SchemaValidationError):
         metrics.disruption_index(refs, papers, cite_window=(0, 2), **kw)
+
+
+# --------------------------------------------------------------------------------------
+# v0.1.1 ergonomic API: top-level exports, pandas round-trip, multi-table ColSpec
+# --------------------------------------------------------------------------------------
+
+
+def test_top_level_exports_all_73_functions() -> None:
+    assert scisci.__version__ == "0.1.1"
+    metric_fns = [
+        name
+        for name in metrics.__all__
+        if callable(getattr(metrics, name)) and not isinstance(getattr(metrics, name), type)
+    ]
+    network_fns = [
+        name
+        for name in networks.__all__
+        if callable(getattr(networks, name)) and not isinstance(getattr(networks, name), type)
+    ]
+    assert len(metric_fns) == 56
+    assert len(network_fns) == 17
+    for name in metric_fns:
+        assert getattr(scisci, name) is getattr(metrics, name)
+        assert name in scisci.__all__
+    for name in network_fns:
+        assert getattr(scisci, name) is getattr(networks, name)
+        assert name in scisci.__all__
+
+    # Smoke-call top-level aliases directly.
+    assert (
+        scisci.h_index(
+            _paper_authors(), _papers(), author_col=AUTHOR, paper_col=WORK, citation_col=CITES
+        ).height
+        == 4
+    )
+    assert (
+        scisci.disruption_index(
+            _refs(), _papers(), **REF_COLS, paper_col=WORK, year_col=YEAR
+        ).height
+        > 0
+    )
+    assert (
+        scisci.coauthorship_network(_paper_authors(), author_col=AUTHOR, paper_col=WORK).height > 0
+    )
+    assert (
+        scisci.sparse_pagerank(
+            _weighted_edges(), source_col="from_node", target_col="to_node", weight_col="w"
+        ).height
+        > 0
+    )
+
+
+def test_pandas_round_trip_and_output(tmp_path: Path) -> None:
+    pd = pytest.importorskip("pandas")
+
+    papers_pd = _papers().to_pandas()
+    refs_pd = _refs().to_pandas()
+    pa_pd = _paper_authors().to_pandas()
+    fields_pd = _paper_fields().to_pandas()
+    edges_pd = _weighted_edges().to_pandas()
+    events_pd = _events().to_pandas()
+
+    # Rust-backed metric + simultaneous output= writing.
+    dis_out = tmp_path / "disruption_pd.parquet"
+    dis_pd = scisci.disruption_index(
+        refs_pd, papers_pd, **REF_COLS, paper_col=WORK, year_col=YEAR, output=dis_out
+    )
+    assert isinstance(dis_pd, pd.DataFrame)
+    _assert_same(pl.from_pandas(dis_pd), _read_back(dis_out))
+
+    h_out = tmp_path / "h_index_pd.csv"
+    h_pd = scisci.h_index(
+        pa_pd, papers_pd, author_col=AUTHOR, paper_col=WORK, citation_col=CITES, output=h_out
+    )
+    assert isinstance(h_pd, pd.DataFrame)
+    _assert_same(pl.from_pandas(h_pd), _read_back(h_out))
+
+    # Pure-Polars metrics (eager pandas input -> pandas output + file written).
+    ra_out = tmp_path / "refage_pd.parquet"
+    ra_pd = scisci.reference_age_stats(
+        refs_pd, papers_pd, **REF_COLS, paper_col=WORK, year_col=YEAR, output=ra_out
+    )
+    assert isinstance(ra_pd, pd.DataFrame)
+    _assert_same(pl.from_pandas(ra_pd), _read_back(ra_out))
+
+    fd_pd = scisci.field_diversity(refs_pd, fields_pd, **REF_COLS, paper_col=WORK, field_col=FIELD)
+    assert isinstance(fd_pd, pd.DataFrame)
+    assert len(fd_pd) > 0
+
+    # (df, meta) tuple with return_meta=True + output= writing.
+    pr_out = tmp_path / "pagerank_pd.parquet"
+    pr_pd, pr_meta = scisci.sparse_pagerank(
+        edges_pd,
+        source_col="from_node",
+        target_col="to_node",
+        weight_col="w",
+        return_meta=True,
+        output=pr_out,
+    )
+    assert isinstance(pr_pd, pd.DataFrame)
+    assert pr_meta["converged"]
+    _assert_same(pl.from_pandas(pr_pd), _read_back(pr_out))
+
+    # HotStreakResult NamedTuple fields converted to pandas.DataFrame.
+    hs_pa, hs_papers = _hotstreak_tables()
+    hs_pd = scisci.career_hotstreak(
+        hs_pa.to_pandas(),
+        hs_papers.to_pandas(),
+        max_k=1,
+        l1_lambda=0.5,
+        hot_only=True,
+        author_col=AUTHOR,
+        paper_col=WORK,
+        year_col=YEAR,
+        citation_col=CITES,
+    )
+    assert isinstance(hs_pd, scisci.HotStreakResult)
+    assert isinstance(hs_pd.authors, pd.DataFrame)
+    assert isinstance(hs_pd.streaks, pd.DataFrame)
+
+    # Network builders & analyzers.
+    co_out = tmp_path / "coauth_pd.csv"
+    co_pd = scisci.coauthorship_network(
+        pa_pd, papers=papers_pd, author_col=AUTHOR, paper_col=WORK, year_col=YEAR, output=co_out
+    )
+    assert isinstance(co_pd, pd.DataFrame)
+    _assert_same(pl.from_pandas(co_pd), _read_back(co_out))
+
+    tr_pd = scisci.trajectory_network(
+        events_pd, entity_col=AUTHOR, time_col=YEAR, state_col=INST, aggregate=True
+    )
+    assert isinstance(tr_pd, pd.DataFrame)
+    assert len(tr_pd) > 0
+
+    lv_pd = scisci.louvain_communities(
+        edges_pd, source_col="from_node", target_col="to_node", weight_col="w", seed=1
+    )
+    assert isinstance(lv_pd, pd.DataFrame)
+    assert len(lv_pd) == 8
+
+
+def test_multitable_colspec_different_join_column_names() -> None:
+    papers_id = _papers().rename({WORK: "id"})
+    pa_pid = _paper_authors().rename({WORK: "pid"})
+    fields_pid = _paper_fields().rename({WORK: "pid"})
+
+    # h_index: tuple & dict ColSpec
+    exp_h = scisci.h_index(
+        _paper_authors(), _papers(), author_col=AUTHOR, paper_col=WORK, citation_col=CITES
+    )
+    _assert_same(
+        scisci.h_index(
+            pa_pid, papers_id, author_col=AUTHOR, paper_col=("pid", "id"), citation_col=CITES
+        ),
+        exp_h,
+    )
+    _assert_same(
+        scisci.h_index(
+            pa_pid,
+            papers_id,
+            author_col=AUTHOR,
+            paper_col={"paper_authors": "pid", "papers": "id"},
+            citation_col=CITES,
+        ),
+        exp_h,
+    )
+
+    # hit_papers: tuple & dict ColSpec
+    exp_hit = scisci.hit_papers(
+        _papers(),
+        paper_fields=_paper_fields(),
+        citation_col=CITES,
+        paper_col=WORK,
+        year_col=YEAR,
+        field_col=FIELD,
+        percentiles=(0.25,),
+    )
+    got_hit_tuple = scisci.hit_papers(
+        papers_id,
+        paper_fields=fields_pid,
+        citation_col=CITES,
+        paper_col=("id", "pid"),
+        year_col=YEAR,
+        field_col=FIELD,
+        percentiles=(0.25,),
+    )
+    _assert_same(got_hit_tuple.rename({"id": WORK}), exp_hit)
+    got_hit_dict = scisci.hit_papers(
+        papers_id,
+        paper_fields=fields_pid,
+        citation_col=CITES,
+        paper_col={"papers": "id", "paper_fields": "pid"},
+        year_col=YEAR,
+        field_col=FIELD,
+        percentiles=(0.25,),
+    )
+    _assert_same(got_hit_dict.rename({"id": WORK}), exp_hit)
+
+    # disruption_index: ColSpec on papers
+    exp_dis = scisci.disruption_index(_refs(), _papers(), **REF_COLS, paper_col=WORK, year_col=YEAR)
+    got_dis = scisci.disruption_index(
+        _refs(), papers_id, **REF_COLS, paper_col={"papers": "id"}, year_col=YEAR
+    )
+    _assert_same(got_dis.rename({"id": WORK}), exp_dis)
+
+    # team_freshness: tuple & dict ColSpec
+    exp_tf = scisci.team_freshness(
+        _paper_authors(), _papers(), paper_col=WORK, author_col=AUTHOR, year_col=YEAR
+    )
+    got_tf_tuple = scisci.team_freshness(
+        pa_pid, papers_id, paper_col=("pid", "id"), author_col=AUTHOR, year_col=YEAR
+    )
+    _assert_same(got_tf_tuple.rename({"pid": WORK}), exp_tf)
+    got_tf_dict = scisci.team_freshness(
+        pa_pid,
+        papers_id,
+        paper_col={"paper_authors": "pid", "papers": "id"},
+        author_col=AUTHOR,
+        year_col=YEAR,
+    )
+    _assert_same(got_tf_dict.rename({"pid": WORK}), exp_tf)
+
+    # journal_impact_factor: separate paper_sources table with different paper ID column
+    ps_pid = _papers().select(pl.col(WORK).alias("pid"), pl.col(VENUE))
+    papers_no_venue = papers_id.drop(VENUE)
+    exp_jif = scisci.journal_impact_factor(
+        _papers(),
+        _refs(),
+        **REF_COLS,
+        paper_col=WORK,
+        year_col=YEAR,
+        source_col=VENUE,
+    )
+    got_jif_tuple = scisci.journal_impact_factor(
+        papers_no_venue,
+        _refs(),
+        paper_sources=ps_pid,
+        **REF_COLS,
+        paper_col=("id", "pid"),
+        year_col=YEAR,
+        source_col=VENUE,
+    )
+    _assert_same(got_jif_tuple, exp_jif)
+    got_jif_dict = scisci.journal_impact_factor(
+        papers_no_venue,
+        _refs(),
+        paper_sources=ps_pid,
+        **REF_COLS,
+        paper_col={"papers": "id", "paper_sources": "pid"},
+        year_col=YEAR,
+        source_col=VENUE,
+    )
+    _assert_same(got_jif_dict, exp_jif)
+
+    # coauthorship_network: tuple & dict ColSpec
+    exp_co = scisci.coauthorship_network(
+        _paper_authors(), papers=_papers(), author_col=AUTHOR, paper_col=WORK, year_col=YEAR
+    )
+    _assert_same(
+        scisci.coauthorship_network(
+            pa_pid, papers=papers_id, author_col=AUTHOR, paper_col=("pid", "id"), year_col=YEAR
+        ),
+        exp_co,
+    )
+    _assert_same(
+        scisci.coauthorship_network(
+            pa_pid,
+            papers=papers_id,
+            author_col=AUTHOR,
+            paper_col={"paper_authors": "pid", "papers": "id"},
+            year_col=YEAR,
+        ),
+        exp_co,
+    )
+
+    # citation_network: tuple & dict ColSpec across papers and paper_authors
+    exp_cit = scisci.citation_network(
+        _refs(),
+        papers=_papers(),
+        paper_authors=_paper_authors(),
+        remove_author_self_citations=True,
+        **REF_COLS,
+        paper_col=WORK,
+        author_col=AUTHOR,
+        year_col=YEAR,
+    )
+    _assert_same(
+        scisci.citation_network(
+            _refs(),
+            papers=papers_id,
+            paper_authors=pa_pid,
+            remove_author_self_citations=True,
+            **REF_COLS,
+            paper_col=("id", "pid"),
+            author_col=AUTHOR,
+            year_col=YEAR,
+        ),
+        exp_cit,
+    )
+    _assert_same(
+        scisci.citation_network(
+            _refs(),
+            papers=papers_id,
+            paper_authors=pa_pid,
+            remove_author_self_citations=True,
+            **REF_COLS,
+            paper_col={"papers": "id", "paper_authors": "pid"},
+            author_col=AUTHOR,
+            year_col=YEAR,
+        ),
+        exp_cit,
+    )

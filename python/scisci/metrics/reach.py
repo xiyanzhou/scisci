@@ -18,13 +18,15 @@ from typing import Any, Literal
 
 import polars as pl
 
-from scisci.io.tabular import OutputPath
 from scisci.metrics._polars import (
+    ColSpec,
     Frame,
+    OutputPath,
     _focus_ids_lazy,
     _preserve_frame_type,
     _require_columns,
     _to_lazy,
+    resolve_table_cols,
 )
 from scisci.schema import Cols, SchemaValidationError
 
@@ -52,7 +54,7 @@ def field_diversity(
     cited_col: str = Cols.CITED_PAPER_ID,
     citing_year_col: str = Cols.CITING_YEAR,
     cited_year_col: str = Cols.CITED_YEAR,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     field_col: str = Cols.FIELD_ID,
     year_col: str = Cols.YEAR,
     output: OutputPath | None = None,
@@ -127,11 +129,19 @@ def field_diversity(
             f"got {cite_window!r}"
         )
 
+    if papers is not None:
+        pf_paper_col, p_paper_col = resolve_table_cols(
+            paper_col, ("paper_fields", "papers"), default=Cols.PAPER_ID
+        )
+    else:
+        (pf_paper_col,) = resolve_table_cols(paper_col, ("paper_fields",), default=Cols.PAPER_ID)
+        p_paper_col = pf_paper_col
+
     refs_lf = _to_lazy(paper_refs)
     pf_lf = _to_lazy(paper_fields)
 
     refs_schema = _require_columns(refs_lf, [citing_col, cited_col], table_name="paper_refs")
-    _require_columns(pf_lf, [paper_col, field_col], table_name="paper_fields")
+    _require_columns(pf_lf, [pf_paper_col, field_col], table_name="paper_fields")
 
     refs_names = set(refs_schema.names())
     has_citing_year = citing_year_col in refs_names
@@ -165,10 +175,10 @@ def field_diversity(
                     f"paper_refs lacks '{citing_year_col}' or '{cited_year_col}'"
                 )
             papers_lf = _to_lazy(papers)
-            _require_columns(papers_lf, [paper_col, year_col], table_name="papers")
+            _require_columns(papers_lf, [p_paper_col, year_col], table_name="papers")
             pub_years = (
                 papers_lf.select(
-                    pl.col(paper_col).alias("_ypid"),
+                    pl.col(p_paper_col).alias("_ypid"),
                     pl.col(year_col).cast(pl.Int32).alias("_pyear"),
                 )
                 .filter(pl.col("_ypid").is_not_null() & pl.col("_pyear").is_not_null())
@@ -213,7 +223,7 @@ def field_diversity(
         directed = directed.join(focus_lf, on="_focal", how="semi")
 
     pf_clean = (
-        pf_lf.select(pl.col(paper_col).alias("_pf_pid"), pl.col(field_col).alias("_fid"))
+        pf_lf.select(pl.col(pf_paper_col).alias("_pf_pid"), pl.col(field_col).alias("_fid"))
         .filter(pl.col("_pf_pid").is_not_null() & pl.col("_fid").is_not_null())
         .unique(subset=["_pf_pid", "_fid"])
     )
@@ -366,7 +376,7 @@ def field_diversity(
         )
 
     out = combined.select(
-        pl.col("_focal").alias(paper_col),
+        pl.col("_focal").alias(pf_paper_col),
         pl.col("neighbor_count"),
         pl.col("num_fields"),
         pl.col("shannon"),
@@ -380,7 +390,7 @@ def field_diversity(
         paper_refs,
         paper_fields,
         papers,
-        focus_paper_ids if isinstance(focus_paper_ids, (pl.LazyFrame, pl.DataFrame)) else None,
+        focus_paper_ids,
         output=output,
     )
 

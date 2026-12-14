@@ -18,13 +18,15 @@ from typing import Literal
 
 import polars as pl
 
-from scisci.io.tabular import OutputPath
 from scisci.metrics._polars import (
+    ColSpec,
     Frame,
+    OutputPath,
     _over,
     _preserve_frame_type,
     _require_columns,
     _to_lazy,
+    resolve_table_cols,
 )
 from scisci.schema import Cols, SchemaValidationError
 
@@ -47,7 +49,7 @@ def reference_age_stats(
     cited_col: str = Cols.CITED_PAPER_ID,
     citing_year_col: str = Cols.CITING_YEAR,
     cited_year_col: str = Cols.CITED_YEAR,
-    paper_col: str = Cols.PAPER_ID,
+    paper_col: ColSpec = Cols.PAPER_ID,
     year_col: str = Cols.YEAR,
     output: OutputPath | None = None,
 ) -> Frame:
@@ -111,6 +113,8 @@ def reference_age_stats(
             f"negative_policy must be one of {sorted(_VALID_NEGATIVE_POLICIES)}, got {policy!r}"
         )
 
+    (p_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
+
     refs_lf = _to_lazy(paper_refs)
     refs_schema = _require_columns(refs_lf, [citing_col, cited_col], table_name="paper_refs")
     refs_names = set(refs_schema.names())
@@ -121,7 +125,7 @@ def reference_age_stats(
     papers_lf: pl.LazyFrame | None = None
     if papers is not None:
         papers_lf = _to_lazy(papers)
-        _require_columns(papers_lf, [paper_col, year_col], table_name="papers")
+        _require_columns(papers_lf, [p_paper_col, year_col], table_name="papers")
     elif not has_citing_year or not has_cited_year:
         raise SchemaValidationError(
             "papers table with 'year' is required when paper_refs does not include both "
@@ -137,13 +141,13 @@ def reference_age_stats(
     if include_all_papers:
         assert papers_lf is not None
         base_papers = (
-            papers_lf.select(pl.col(paper_col))
-            .filter(pl.col(paper_col).is_not_null())
-            .unique(subset=[paper_col])
+            papers_lf.select(pl.col(p_paper_col))
+            .filter(pl.col(p_paper_col).is_not_null())
+            .unique(subset=[p_paper_col])
         )
     else:
-        base_papers = refs_valid_endpoints.select(pl.col(citing_col).alias(paper_col)).unique(
-            subset=[paper_col]
+        base_papers = refs_valid_endpoints.select(pl.col(citing_col).alias(p_paper_col)).unique(
+            subset=[p_paper_col]
         )
 
     select_cols: list[pl.Expr] = [
@@ -165,7 +169,7 @@ def reference_age_stats(
         assert papers_lf is not None
         pub_years = (
             papers_lf.select(
-                pl.col(paper_col).alias("_ypid"),
+                pl.col(p_paper_col).alias("_ypid"),
                 pl.col(year_col).cast(pl.Int32).alias("_pyear"),
             )
             .filter(pl.col("_ypid").is_not_null() & pl.col("_pyear").is_not_null())
@@ -222,15 +226,15 @@ def reference_age_stats(
             .alias("cv_ref_age"),
             (pl.col("_p75") - pl.col("_p25")).alias("iqr_ref_age"),
         )
-        .rename({"_citing": paper_col})
+        .rename({"_citing": p_paper_col})
     )
 
-    out = base_papers.join(stats, on=paper_col, how="left").with_columns(
+    out = base_papers.join(stats, on=p_paper_col, how="left").with_columns(
         pl.col("ref_count").fill_null(0).cast(pl.UInt32)
     )
 
     out_cols: list[pl.Expr] = [
-        pl.col(paper_col),
+        pl.col(p_paper_col),
         pl.col("ref_count"),
         pl.col("mean_ref_age"),
         pl.col("median_ref_age"),
@@ -245,11 +249,11 @@ def reference_age_stats(
     if include_hotspot:
         if papers_lf is not None:
             yr_lookup = (
-                papers_lf.select(pl.col(paper_col), pl.col(year_col).alias("_hs_year"))
-                .filter(pl.col(paper_col).is_not_null())
-                .unique(subset=[paper_col])
+                papers_lf.select(pl.col(p_paper_col), pl.col(year_col).alias("_hs_year"))
+                .filter(pl.col(p_paper_col).is_not_null())
+                .unique(subset=[p_paper_col])
             )
-            out = out.join(yr_lookup, on=paper_col, how="left")
+            out = out.join(yr_lookup, on=p_paper_col, how="left")
             cohort_cols: tuple[str, ...] = ("_hs_year",)
         else:
             cohort_cols = ()
