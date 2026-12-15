@@ -12,7 +12,7 @@
   <a href="https://github.com/xiyanzhou/scisci/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT"></a>
 </p>
 
-`scisci` is a Python package for computing Science of Science indicators and networks directly from publication, citation, authorship, affiliation, and embedding tables. Pass Parquet, CSV, TSV, IPC, NDJSON, or in-memory Polars and pandas DataFrames using your own column names. To save any result table, pass a file path to `output`.
+`scisci` is a high-performance Python package for Science of Science, informetrics, and bibliometric network analysis. Compute paper, novelty, author, team, and network indicators directly from tabular files or DataFrames using your own column names.
 
 ## Installation
 
@@ -68,8 +68,6 @@ scisci.coauthor_net(
 
 scores = scisci.centrality("out/coauthor_edges.parquet", method="pagerank")
 ```
-
-All 38 functions are available at the top level (`scisci.<name>`) as well as under `scisci.paper`, `scisci.novelty`, `scisci.author`, `scisci.team`, and `scisci.networks`.
 
 ## Metrics and networks
 
@@ -140,9 +138,11 @@ All 38 functions are available at the top level (`scisci.<name>`) as well as und
 
 ## Files, columns, and outputs
 
-Table arguments accept a file path, glob pattern, directory, list of paths, or a Polars, pandas, or PyArrow table. Passing a `pandas.DataFrame` returns a `pandas.DataFrame`. Supported file formats are Parquet (`.parquet`, `.pq`), CSV (`.csv`, `.txt`), TSV (`.tsv`, `.tab`), Arrow IPC (`.ipc`, `.arrow`, `.feather`), and NDJSON (`.ndjson`, `.jsonl`), including `.gz` compressed text files.
+- **Inputs:** Accepts common tabular files (Parquet, CSV, TSV, etc.) as well as pandas, Polars, and PyArrow DataFrames. Passing a `pandas.DataFrame` returns a `pandas.DataFrame`.
+- **Columns:** Match your own column names with `*_col` arguments (e.g., `paper_col`, `year_col`).
+- **Outputs:** Pass a file path to `output` to save the result to disk while still returning the DataFrame.
 
-Use column arguments such as `paper_col`, `year_col`, `author_col`, `citing_col`, `cited_col`, `field_col`, `source_col`, `citation_col`, and `embedding_col` to match your own schema; when two tables use different ID column names, multi-table functions accept a pair such as `paper_col=("left_col", "right_col")`. To save the result table, pass a file path to `output` (`.csv`, `.tsv`, `.parquet`, `.ipc`, or `.ndjson`); the function writes the file and still returns the DataFrame.
+See the [metrics reference](https://github.com/xiyanzhou/scisci/blob/main/docs/metrics.md) for all supported formats and column options.
 
 ## Documentation
 
