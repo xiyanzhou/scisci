@@ -67,7 +67,7 @@ All 38 functions are available at the top level (`scisci.<name>`) as well as und
 
 ## Metrics and networks
 
-<p align="center"><img src="https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/assets/scisci-overview.png?v=4" alt="scisci metrics and networks overview" width="880"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/assets/scisci-overview.png?v=5" alt="scisci metrics and networks overview" width="880"></p>
 
 ### Paper (`scisci.paper`)
 

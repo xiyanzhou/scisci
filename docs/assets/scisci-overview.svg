@@ -44,7 +44,7 @@
 <path d="M26 0 H508.7 A26 26 0 0 1 534.7 26 V68 H0 V26 A26 26 0 0 1 26 0 Z" fill="#FFF7ED"/>
 <line x1="0" y1="68" x2="534.7" y2="68" stroke="#FFEDD5" stroke-width="1.5"/>
 <circle cx="34" cy="34" r="9" fill="#EA580C" opacity="0.22"/><circle cx="34" cy="34" r="4.8" fill="#EA580C"/>
-<text x="56" y="43" font-family="EB Garamond, Georgia, serif" font-size="35" font-weight="600" fill="#0F172A">paper</text>
+<text x="56" y="43" font-family="EB Garamond, Georgia, serif" font-size="35" font-weight="600" fill="#0F172A">Paper</text>
 <circle cx="32" cy="104" r="3.8" fill="#EA580C" opacity="0.78"/>
 <text x="52" y="110" font-family="Adwaita Sans, Inter, sans-serif" font-size="22.5" font-weight="450" fill="#334155">Disruption (CD, DI<tspan dy="5" font-size="16">nok</tspan><tspan dy="-5">, semantic)</tspan></text>
 <circle cx="32" cy="141" r="3.8" fill="#EA580C" opacity="0.78"/>
@@ -59,7 +59,7 @@
 <path d="M26 0 H508.7 A26 26 0 0 1 534.7 26 V68 H0 V26 A26 26 0 0 1 26 0 Z" fill="#ECFEFF"/>
 <line x1="0" y1="68" x2="534.7" y2="68" stroke="#CFFAFE" stroke-width="1.5"/>
 <circle cx="34" cy="34" r="9" fill="#0E7490" opacity="0.22"/><circle cx="34" cy="34" r="4.8" fill="#0E7490"/>
-<text x="56" y="43" font-family="EB Garamond, Georgia, serif" font-size="35" font-weight="600" fill="#0F172A">novelty</text>
+<text x="56" y="43" font-family="EB Garamond, Georgia, serif" font-size="35" font-weight="600" fill="#0F172A">Novelty</text>
 <circle cx="32" cy="104" r="3.8" fill="#0E7490" opacity="0.78"/>
 <text x="52" y="110" font-family="Adwaita Sans, Inter, sans-serif" font-size="22.5" font-weight="450" fill="#334155">Uzzi &amp; Commonness</text>
 <circle cx="32" cy="141" r="3.8" fill="#0E7490" opacity="0.78"/>
@@ -74,7 +74,7 @@
 <path d="M26 0 H508.7 A26 26 0 0 1 534.7 26 V68 H0 V26 A26 26 0 0 1 26 0 Z" fill="#FFF1F2"/>
 <line x1="0" y1="68" x2="534.7" y2="68" stroke="#FFE4E6" stroke-width="1.5"/>
 <circle cx="34" cy="34" r="9" fill="#BE123C" opacity="0.22"/><circle cx="34" cy="34" r="4.8" fill="#BE123C"/>
-<text x="56" y="43" font-family="EB Garamond, Georgia, serif" font-size="35" font-weight="600" fill="#0F172A">author</text>
+<text x="56" y="43" font-family="EB Garamond, Georgia, serif" font-size="35" font-weight="600" fill="#0F172A">Author</text>
 <circle cx="32" cy="104" r="3.8" fill="#BE123C" opacity="0.78"/>
 <text x="52" y="110" font-family="Adwaita Sans, Inter, sans-serif" font-size="22.5" font-weight="450" fill="#334155">Author Impact (h / g / c / p / q)</text>
 <circle cx="32" cy="141" r="3.8" fill="#BE123C" opacity="0.78"/>
@@ -89,7 +89,7 @@
 <path d="M26 0 H789.0 A26 26 0 0 1 815.0 26 V68 H0 V26 A26 26 0 0 1 26 0 Z" fill="#F5F3FF"/>
 <line x1="0" y1="68" x2="815.0" y2="68" stroke="#EDE9FE" stroke-width="1.5"/>
 <circle cx="34" cy="34" r="9" fill="#6D28D9" opacity="0.22"/><circle cx="34" cy="34" r="4.8" fill="#6D28D9"/>
-<text x="56" y="43" font-family="EB Garamond, Georgia, serif" font-size="35" font-weight="600" fill="#0F172A">team</text>
+<text x="56" y="43" font-family="EB Garamond, Georgia, serif" font-size="35" font-weight="600" fill="#0F172A">Team</text>
 <circle cx="32" cy="104" r="3.8" fill="#6D28D9" opacity="0.78"/>
 <text x="52" y="110" font-family="Adwaita Sans, Inter, sans-serif" font-size="22.5" font-weight="450" fill="#334155">Team Freshness &amp; Age</text>
 <circle cx="32" cy="141" r="3.8" fill="#6D28D9" opacity="0.78"/>
@@ -104,7 +104,7 @@
 <path d="M26 0 H789.0 A26 26 0 0 1 815.0 26 V68 H0 V26 A26 26 0 0 1 26 0 Z" fill="#EFF6FF"/>
 <line x1="0" y1="68" x2="815.0" y2="68" stroke="#DBEAFE" stroke-width="1.5"/>
 <circle cx="34" cy="34" r="9" fill="#1D4ED8" opacity="0.22"/><circle cx="34" cy="34" r="4.8" fill="#1D4ED8"/>
-<text x="56" y="43" font-family="EB Garamond, Georgia, serif" font-size="35" font-weight="600" fill="#0F172A">networks</text>
+<text x="56" y="43" font-family="EB Garamond, Georgia, serif" font-size="35" font-weight="600" fill="#0F172A">Networks</text>
 <circle cx="32" cy="104" r="3.8" fill="#1D4ED8" opacity="0.78"/>
 <text x="52" y="110" font-family="Adwaita Sans, Inter, sans-serif" font-size="22.5" font-weight="450" fill="#334155">Citation, Co-author &amp; Co-citation</text>
 <circle cx="32" cy="141" r="3.8" fill="#1D4ED8" opacity="0.78"/>
@@ -118,25 +118,25 @@
 <rect x="220.0" y="758" width="1320" height="68" rx="34" fill="#FFFFFF" stroke="url(#topGrad)" stroke-opacity="0.4" stroke-width="2"/>
 <text x="256.0" y="801" font-family="EB Garamond, Georgia, serif" font-size="33" font-weight="600" font-style="italic" fill="#334155">Outputs</text>
 <line x1="378.0" y1="776" x2="378.0" y2="808" stroke="#E2E8F0" stroke-width="2"/>
-<rect x="402.0" y="772" width="138" height="40" rx="20" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.6"/>
-<circle cx="422.0" cy="792" r="5" fill="#2563EB"/>
-<text x="436.0" y="799" font-family="Adwaita Sans, Inter, sans-serif" font-size="22" font-weight="500" fill="#1E3A8A">Polars</text>
-<rect x="552.0" y="772" width="138" height="40" rx="20" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.6"/>
-<circle cx="572.0" cy="792" r="5" fill="#3730A3"/>
-<text x="586.0" y="799" font-family="Adwaita Sans, Inter, sans-serif" font-size="22" font-weight="500" fill="#1E3A8A">Pandas</text>
-<rect x="702.0" y="772" width="152" height="40" rx="20" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.6"/>
-<circle cx="722.0" cy="792" r="5" fill="#0E7490"/>
-<text x="736.0" y="799" font-family="Adwaita Sans, Inter, sans-serif" font-size="22" font-weight="500" fill="#334155">Parquet</text>
-<rect x="866.0" y="772" width="106" height="40" rx="20" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.6"/>
-<circle cx="886.0" cy="792" r="5" fill="#EA580C"/>
-<text x="900.0" y="799" font-family="Adwaita Sans, Inter, sans-serif" font-size="22" font-weight="500" fill="#334155">CSV</text>
-<rect x="984.0" y="772" width="106" height="40" rx="20" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.6"/>
-<circle cx="1004.0" cy="792" r="5" fill="#D97706"/>
-<text x="1018.0" y="799" font-family="Adwaita Sans, Inter, sans-serif" font-size="22" font-weight="500" fill="#334155">TSV</text>
-<rect x="1102.0" y="772" width="106" height="40" rx="20" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.6"/>
-<circle cx="1122.0" cy="792" r="5" fill="#7C3AED"/>
-<text x="1136.0" y="799" font-family="Adwaita Sans, Inter, sans-serif" font-size="22" font-weight="500" fill="#334155">IPC</text>
-<rect x="1220.0" y="772" width="138" height="40" rx="20" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.6"/>
-<circle cx="1240.0" cy="792" r="5" fill="#BE123C"/>
-<text x="1254.0" y="799" font-family="Adwaita Sans, Inter, sans-serif" font-size="22" font-weight="500" fill="#334155">NDJSON</text>
+<rect x="402.0" y="772" width="106" height="40" rx="20" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.6"/>
+<circle cx="422.0" cy="792" r="5" fill="#EA580C"/>
+<text x="436.0" y="799" font-family="Adwaita Sans, Inter, sans-serif" font-size="22" font-weight="500" fill="#334155">CSV</text>
+<rect x="520.0" y="772" width="106" height="40" rx="20" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.6"/>
+<circle cx="540.0" cy="792" r="5" fill="#D97706"/>
+<text x="554.0" y="799" font-family="Adwaita Sans, Inter, sans-serif" font-size="22" font-weight="500" fill="#334155">TSV</text>
+<rect x="638.0" y="772" width="152" height="40" rx="20" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.6"/>
+<circle cx="658.0" cy="792" r="5" fill="#0E7490"/>
+<text x="672.0" y="799" font-family="Adwaita Sans, Inter, sans-serif" font-size="22" font-weight="500" fill="#334155">Parquet</text>
+<rect x="802.0" y="772" width="208" height="40" rx="20" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.6"/>
+<circle cx="822.0" cy="792" r="5" fill="#7C3AED"/>
+<text x="836.0" y="799" font-family="Adwaita Sans, Inter, sans-serif" font-size="22" font-weight="500" fill="#334155">IPC / Arrow</text>
+<rect x="1022.0" y="772" width="138" height="40" rx="20" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.6"/>
+<circle cx="1042.0" cy="792" r="5" fill="#BE123C"/>
+<text x="1056.0" y="799" font-family="Adwaita Sans, Inter, sans-serif" font-size="22" font-weight="500" fill="#334155">NDJSON</text>
+<rect x="1172.0" y="772" width="138" height="40" rx="20" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.6"/>
+<circle cx="1192.0" cy="792" r="5" fill="#2563EB"/>
+<text x="1206.0" y="799" font-family="Adwaita Sans, Inter, sans-serif" font-size="22" font-weight="500" fill="#1E3A8A">Polars</text>
+<rect x="1322.0" y="772" width="138" height="40" rx="20" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.6"/>
+<circle cx="1342.0" cy="792" r="5" fill="#3730A3"/>
+<text x="1356.0" y="799" font-family="Adwaita Sans, Inter, sans-serif" font-size="22" font-weight="500" fill="#1E3A8A">Pandas</text>
 </svg>
