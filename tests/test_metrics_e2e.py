@@ -49,7 +49,7 @@ class TestTopLevelExports(unittest.TestCase):
         self.assertFalse(hasattr(scisci, "metrics"))
         self.assertFalse(hasattr(scisci, "Dataset"))
         self.assertFalse(hasattr(scisci, "filters"))
-        self.assertEqual(scisci.__version__, "0.3.0")
+        self.assertEqual(scisci.__version__, "0.3.1")
 
         for sym in (
             "__version__",

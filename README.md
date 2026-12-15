@@ -6,7 +6,7 @@
   <a href="https://github.com/xiyanzhou/scisci/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT"></a>
 </p>
 
-`scisci` is a Python package for computing Science of Science indicators and networks directly from publication, citation, authorship, affiliation, and embedding tables. Pass Parquet, CSV, TSV, NDJSON, or in-memory DataFrames using your own column names. To save any result table, pass a file path to `output`.
+`scisci` is a Python package for computing Science of Science indicators and networks directly from publication, citation, authorship, affiliation, and embedding tables. Pass Parquet, CSV, TSV, IPC, NDJSON, or in-memory Polars and pandas DataFrames using your own column names. To save any result table, pass a file path to `output`.
 
 ## Installation
 
@@ -67,7 +67,7 @@ All 38 functions are available at the top level (`scisci.<name>`) as well as und
 
 ## Metrics and networks
 
-<p align="center"><img src="https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/assets/scisci-overview.png?v=3" alt="scisci metrics and networks overview" width="880"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/assets/scisci-overview.png?v=4" alt="scisci metrics and networks overview" width="880"></p>
 
 ### Paper (`scisci.paper`)
 

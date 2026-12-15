@@ -232,7 +232,7 @@ EXPECTED_BY_NAMESPACE: dict[str, tuple[Any, tuple[str, ...]]] = {
 
 
 def test_version_and_38_concise_exports() -> None:
-    assert scisci.__version__ == "0.3.0"
+    assert scisci.__version__ == "0.3.1"
     assert not hasattr(scisci, "metrics")
 
     all_38: list[str] = []
