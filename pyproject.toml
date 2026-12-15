@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "scisci"
-version = "0.1.1"
+version = "0.2.0"
 description = "High-performance Science of Science metrics and network analysis in Python, built with Rust."
 readme = "README.md"
 license = "MIT"

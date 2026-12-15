@@ -1,14 +1,28 @@
 """``scisci``: Science of Science metrics and sparse citation-network analysis.
 
-Computes publication, author, team, venue, novelty, embedding, credit, and network
-metrics directly on tabular files (Parquet, CSV, TSV, Arrow IPC/Feather, NDJSON/JSONL,
-globs, directories) or in-memory Polars, PyArrow, and pandas tables with explicit column
-names, with optional direct file output via ``output=``.
+Computes publication, novelty, author, team, venue, credit, and network metrics directly
+on tabular files (Parquet, CSV, TSV, Arrow IPC/Feather, NDJSON/JSONL, globs, directories)
+or in-memory Polars, PyArrow, and pandas tables with explicit column names, with optional
+file output via ``output=``.
 """
 
 from __future__ import annotations
 
-from scisci import filters, io, metrics, networks, schema
+import types
+from typing import Any
+
+from scisci import author, filters, io, metrics, networks, paper, schema, team
+from scisci import novelty as _novelty_mod
+from scisci.author import (
+    CareerTopicsResult,
+    HotStreakResult,
+    author_impact,
+    author_profile,
+    career_hits,
+    career_pivot,
+    career_topics,
+    hotstreak,
+)
 from scisci.dataset import Dataset, TableSpec
 from scisci.filters import (
     Filter,
@@ -29,89 +43,43 @@ from scisci.io.tabular import (
     scan_table,
     write_table,
 )
-from scisci.metrics import (
-    CareerTopicsResult,
-    HotStreakResult,
-    analytical_commonness,
-    article_citation_rate,
-    author_career_span,
-    author_productivity,
-    author_top_field,
-    author_yearly_productivity,
-    c_index,
-    career_cociting_network_topics,
-    career_hit_events,
-    career_hit_timing,
-    career_hotstreak,
-    chaperone_status,
-    chaperone_venue_index,
-    citation_percentile,
-    citation_rank,
-    collaboration_scope,
-    compute_rcr_from_fcr,
-    credit_share,
-    credit_share_temporal,
-    diffusion_of_scientific_credit,
-    disruption_index,
-    disruption_nok,
-    embedding_novelty,
-    field_citation_distance,
-    field_citation_rate,
-    field_citation_share,
-    field_citation_strength,
-    field_diversity,
-    g_index,
-    geo_dispersion,
-    group_impact_summary,
-    h_index,
-    hit_papers,
-    journal_h_index,
-    journal_impact_factor,
-    journal_productivity,
-    journal_yearly_productivity,
-    longterm_impact,
-    multidimensional_impact,
-    netnormcite_index,
-    normalized_citations,
-    novelty_conventionality,
-    p_index,
-    pivot_score,
-    q_factor,
-    rao_stirling_interdisciplinarity,
-    recombination_novelty,
-    reference_age_stats,
-    relative_citation_ratio,
-    semantic_career_pivot,
-    semantic_disruption,
-    semantic_reference_distance,
-    sleeping_beauty,
-    team_career_age,
-    team_freshness,
-    yearly_productivity_trajectory,
-)
 from scisci.networks import (
     ClusteringMeta,
     ComponentsMeta,
     ConvergenceMeta,
     KCoreMeta,
     LouvainMeta,
-    citation_network,
-    clustering_coefficient,
-    coauthorship_network,
-    cocitation_network,
-    cociting_network,
-    connected_components,
-    extract_multiscale_backbone,
-    k_core_decomposition,
-    largest_connected_component,
-    louvain_communities,
-    project_bipartite,
-    schubert_glanzel_normalization,
-    sparse_eigenvector_centrality,
-    sparse_pagerank,
+    backbone,
+    bipartite_proj,
+    centrality,
+    citation_net,
+    clustering,
+    coauthor_net,
+    cocitation_net,
+    cociting_net,
+    communities,
+    components,
+    k_core,
     structural_holes,
-    threshold_network,
-    trajectory_network,
+    trajectory_net,
+)
+from scisci.novelty import (
+    field_flows,
+    interdisciplinarity,
+    ref_distance,
+)
+from scisci.novelty import (
+    novelty as _novelty_fn,
+)
+from scisci.paper import (
+    citation_impact,
+    depth_breadth,
+    disruption,
+    netnormcite,
+    rcr,
+    ref_age,
+    sleeping_beauty,
+    wsb_impact,
 )
 from scisci.schema import (
     CANONICAL_SCHEMAS,
@@ -123,8 +91,44 @@ from scisci.schema import (
     get_table_schema,
     validate_table,
 )
+from scisci.team import (
+    chaperone,
+    credit,
+    group_impact,
+    journal_metrics,
+    team_age,
+    team_freshness,
+    team_geo,
+)
 
-__version__ = "0.1.1"
+
+class _NoveltyNamespace(types.ModuleType):
+    """Callable module proxy so ``scisci.novelty(...)`` and ``scisci.novelty.<fn>`` both work."""
+
+    novelty = staticmethod(_novelty_fn)
+    interdisciplinarity = staticmethod(interdisciplinarity)
+    field_flows = staticmethod(field_flows)
+    ref_distance = staticmethod(ref_distance)
+
+    def __init__(self, module: types.ModuleType) -> None:
+        super().__init__(module.__name__, _novelty_fn.__doc__)
+        self._module = module
+        self.__wrapped__ = _novelty_fn
+        self.__all__ = getattr(module, "__all__", [])
+        self.__file__ = getattr(module, "__file__", None)
+        self.__package__ = getattr(module, "__package__", None)
+        self.__spec__ = getattr(module, "__spec__", None)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return _novelty_fn(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._module, name)
+
+
+novelty = _NoveltyNamespace(_novelty_mod)
+
+__version__ = "0.2.0"
 
 __all__ = [
     "CANONICAL_SCHEMAS",
@@ -147,95 +151,63 @@ __all__ = [
     "TableSchema",
     "TableSpec",
     "__version__",
-    "analytical_commonness",
-    "article_citation_rate",
-    "author_career_span",
-    "author_productivity",
-    "author_top_field",
-    "author_yearly_productivity",
-    "c_index",
-    "career_cociting_network_topics",
-    "career_hit_events",
-    "career_hit_timing",
-    "career_hotstreak",
-    "chaperone_status",
-    "chaperone_venue_index",
-    "citation_network",
-    "citation_percentile",
-    "citation_rank",
-    "clustering_coefficient",
-    "coauthorship_network",
-    "cocitation_network",
-    "cociting_network",
-    "collaboration_scope",
-    "compute_rcr_from_fcr",
-    "connected_components",
-    "credit_share",
-    "credit_share_temporal",
-    "diffusion_of_scientific_credit",
-    "disruption_index",
-    "disruption_nok",
+    "author",
+    "author_impact",
+    "author_profile",
+    "backbone",
+    "bipartite_proj",
+    "career_hits",
+    "career_pivot",
+    "career_topics",
+    "centrality",
+    "chaperone",
+    "citation_impact",
+    "citation_net",
+    "clustering",
+    "coauthor_net",
+    "cocitation_net",
+    "cociting_net",
+    "communities",
+    "components",
+    "credit",
+    "depth_breadth",
+    "disruption",
     "doc_type",
-    "embedding_novelty",
     "expr",
-    "extract_multiscale_backbone",
     "field",
-    "field_citation_distance",
-    "field_citation_rate",
-    "field_citation_share",
-    "field_citation_strength",
-    "field_diversity",
+    "field_flows",
     "filters",
-    "g_index",
-    "geo_dispersion",
     "get_table_schema",
-    "group_impact_summary",
-    "h_index",
-    "hit_papers",
+    "group_impact",
+    "hotstreak",
+    "interdisciplinarity",
     "io",
     "isin",
-    "journal_h_index",
-    "journal_impact_factor",
-    "journal_productivity",
-    "journal_yearly_productivity",
-    "k_core_decomposition",
+    "journal_metrics",
+    "k_core",
     "language",
-    "largest_connected_component",
-    "longterm_impact",
-    "louvain_communities",
     "metrics",
-    "multidimensional_impact",
-    "netnormcite_index",
+    "netnormcite",
     "networks",
-    "normalized_citations",
-    "novelty_conventionality",
-    "p_index",
-    "pivot_score",
-    "project_bipartite",
-    "q_factor",
-    "rao_stirling_interdisciplinarity",
+    "novelty",
+    "paper",
+    "rcr",
     "read_table",
-    "recombination_novelty",
-    "reference_age_stats",
-    "relative_citation_ratio",
+    "ref_age",
+    "ref_distance",
     "scan_table",
     "schema",
-    "schubert_glanzel_normalization",
-    "semantic_career_pivot",
-    "semantic_disruption",
-    "semantic_reference_distance",
     "sleeping_beauty",
     "source",
-    "sparse_eigenvector_centrality",
-    "sparse_pagerank",
     "structural_holes",
-    "team_career_age",
+    "team",
+    "team_age",
     "team_freshness",
-    "threshold_network",
-    "trajectory_network",
+    "team_geo",
+    "trajectory_net",
     "valid_abstract",
     "validate_table",
     "write_table",
+    "wsb_impact",
     "year",
-    "yearly_productivity_trajectory",
 ]

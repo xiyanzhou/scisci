@@ -6,8 +6,12 @@ Contributor notes on repository layout and data flow.
 
 ```text
 python/scisci/
-  metrics/         Science of Science indicator modules
-  networks/        network builders (builders.py) and graph analyzers (analysis.py)
+  paper.py         paper impact, disruption, and citation trajectory API
+  novelty.py       novelty, interdisciplinarity, and reference distance API
+  author.py        author impact, career dynamics, and pivot API
+  team.py          team, credit, journal, and group impact API
+  networks/        network builders (builders.py), analyzers (analysis.py), and concise API (api.py)
+  metrics/         underlying Science of Science indicator implementations
   io/tabular.py    tabular file scanning and writing
   _bridge.py       Polars and Arrow conversion helpers
   schema.py        default column names and schema checks

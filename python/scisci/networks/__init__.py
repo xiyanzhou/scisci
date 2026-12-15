@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from scisci.networks import analysis, builders
+from scisci.networks import analysis, api, builders
 from scisci.networks.analysis import (
     ClusteringMeta,
     ComponentsMeta,
@@ -21,6 +21,22 @@ from scisci.networks.analysis import (
     structural_holes,
     threshold_network,
 )
+from scisci.networks.api import (
+    BackboneMethod,
+    CentralityMethod,
+    backbone,
+    bipartite_proj,
+    centrality,
+    citation_net,
+    clustering,
+    coauthor_net,
+    cocitation_net,
+    cociting_net,
+    communities,
+    components,
+    k_core,
+    trajectory_net,
+)
 from scisci.networks.builders import (
     citation_network,
     coauthorship_network,
@@ -31,20 +47,34 @@ from scisci.networks.builders import (
 )
 
 __all__ = [
+    "BackboneMethod",
+    "CentralityMethod",
     "ClusteringMeta",
     "ComponentsMeta",
     "ConvergenceMeta",
     "KCoreMeta",
     "LouvainMeta",
     "analysis",
+    "api",
+    "backbone",
+    "bipartite_proj",
     "builders",
+    "centrality",
+    "citation_net",
     "citation_network",
+    "clustering",
     "clustering_coefficient",
+    "coauthor_net",
     "coauthorship_network",
+    "cocitation_net",
     "cocitation_network",
+    "cociting_net",
     "cociting_network",
+    "communities",
+    "components",
     "connected_components",
     "extract_multiscale_backbone",
+    "k_core",
     "k_core_decomposition",
     "largest_connected_component",
     "louvain_communities",
@@ -54,5 +84,6 @@ __all__ = [
     "sparse_pagerank",
     "structural_holes",
     "threshold_network",
+    "trajectory_net",
     "trajectory_network",
 ]
