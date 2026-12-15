@@ -1,6 +1,6 @@
 # scisci
 
-> High-performance Python package for Science of Science, informetrics, and bibliometric network analysis, backed by Rust and Polars. Install with `pip install scisci`. Every function accepts CSV, TSV, Parquet, Arrow IPC/Feather, NDJSON/JSONL (including globs, directories, and `.gz` text files), Polars `DataFrame`/`LazyFrame`, PyArrow `Table`/`Dataset`, or `pandas.DataFrame` inputs with explicit `*_col` / `ColSpec` column names, returns `pandas.DataFrame` when given pandas inputs, and optionally writes results directly to disk via `output=`.
+> High-performance Science of Science and informetrics in Python. Install with `pip install scisci`. Every function accepts CSV, TSV, Parquet, Arrow IPC/Feather, NDJSON/JSONL (including globs, directories, and `.gz` text files), Polars `DataFrame`/`LazyFrame`, PyArrow `Table`/`Dataset`, or `pandas.DataFrame` inputs with explicit `*_col` / `ColSpec` column names, returns `pandas.DataFrame` when given pandas inputs, and optionally writes results directly to disk via `output=`.
 
 ## Input, Column, and Output Conventions
 

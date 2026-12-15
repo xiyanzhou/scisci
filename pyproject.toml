@@ -4,8 +4,8 @@ build-backend = "maturin"
 
 [project]
 name = "scisci"
-version = "0.3.3"
-description = "A high-performance Python package for Science of Science, informetrics, and network analysis."
+version = "1.0.0"
+description = "High-performance Science of Science and informetrics in Python."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -23,7 +23,7 @@ keywords = [
     "arrow",
 ]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",

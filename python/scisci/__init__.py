@@ -1,4 +1,4 @@
-"""``scisci``: High-performance Science of Science, informetrics, and bibliometric network analysis.
+"""``scisci``: High-performance Science of Science and informetrics in Python.
 
 Computes publication, novelty, author, team, venue, credit, and network metrics directly
 on tabular files (Parquet, CSV, TSV, Arrow IPC/Feather, NDJSON/JSONL, globs, directories)
@@ -107,7 +107,7 @@ class _NoveltyNamespace(types.ModuleType):
 
 novelty = _NoveltyNamespace(_novelty_mod)
 
-__version__ = "0.3.3"
+__version__ = "1.0.0"
 
 __all__ = [
     "CareerTopicsResult",

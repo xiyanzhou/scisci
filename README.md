@@ -1,6 +1,6 @@
 <p align="center"><img src="https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/assets/scisci-logo.png" alt="scisci" width="960"></p>
 
-<h3 align="center">scisci: High-Performance Science of Science, Informetrics, and Network Analysis in Python</h3>
+<h3 align="center">scisci: High-Performance Science of Science in Python</h3>
 
 <p align="center">
   <a href="https://pypi.org/project/scisci/"><img src="https://img.shields.io/pypi/v/scisci.svg" alt="PyPI version"></a>
