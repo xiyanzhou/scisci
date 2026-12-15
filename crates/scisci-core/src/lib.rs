@@ -1,10 +1,10 @@
 //! Core Rust computation engine for `scisci`.
 //!
-//! This crate provides memory-compact, parallel scientometric primitives:
+//! Modules:
 //! - [`error`]: Unified error and result types.
-//! - [`id_map`]: Dense `u32` node ID interning with zero-hash and zero-allocation fast paths.
+//! - [`id_map`]: Dense `u32` node ID interning for integer and UTF-8 string IDs.
 //! - [`graph`]: Flat CSR/CSC citation and bipartite network structures and graph algorithms.
-//! - [`metrics`]: Publication, author, career, journal, and credit scientometric algorithms.
+//! - [`metrics`]: Publication, author, career, journal, and credit metric algorithms.
 
 #![deny(unsafe_code)]
 

@@ -1,6 +1,6 @@
 //! Parallel Gustavson SpGEMM, bipartite network projections, and citation subgraph extraction.
 //!
-//! Covers all scientometric network constructors:
+//! Covers network constructors:
 //! - General sparse matrix-matrix multiplication (`spgemm`)
 //! - Bipartite projections (`project_rows`, `project_cols`) with optional fractional weighting,
 //!   focus constraints (`Full`, `Subset`, `Bridge`, `Ego`, `BridgeSubset`), diagonal suppression,

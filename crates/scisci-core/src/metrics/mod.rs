@@ -1,6 +1,6 @@
-//! Scientometric publication, author, career, trajectory, novelty, diversity, and credit algorithms.
+//! Publication, author, career, trajectory, novelty, diversity, and credit algorithms.
 //!
-//! Graph-independent scientometric kernels:
+//! Graph-independent kernels:
 //! - [`impact`]: h-index ($O(N)$ counting buckets), g-index, c-index, p-index, Q-factor,
 //!   and Sleeping Beauty ($B$ and awakening time $t_a$).
 //! - [`trajectory`]: Career hot-streak exact 1D DP (`career_hotstreak`), WSB long-term impact
@@ -20,7 +20,7 @@
 //! - [`embedding`]: Shibayama et al. (2021) / Kozlowski et al. (2022) embedding novelty,
 //!   semantic reference distance, semantic disruption, and $O(L \cdot d)$ semantic career pivot.
 //!
-//! Graph-dependent scientometric kernels built directly on [`crate::graph`]:
+//! Graph-dependent kernels built on [`crate::graph`]:
 //! - [`disruption`]: Funk & Owen-Smith (2017) / Wu et al. (2019) / Bornmann et al. (2020) /
 //!   Bu, Waltman & Huang (2021) / Park et al. (2023) disruption index ($CD$, $DI_l$, $DI_{\text{nok}}$,
 //!   $m$-index) and multi-dimensional citation impact.

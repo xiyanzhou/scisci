@@ -260,7 +260,7 @@ def k_core_decomposition(
     ...
 
 # ============================================================================
-# Scientometric Metric Bindings
+# Metric Bindings
 # ============================================================================
 
 def disruption_index(

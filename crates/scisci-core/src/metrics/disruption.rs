@@ -42,7 +42,7 @@ pub struct DisruptionConfig {
     pub ref_window: Option<(i16, i16)>,
     /// Policy when a paper has valid references (`|R(p)| > 0`) but zero citations (`|C(p)| == 0`)
     /// within the configured windows:
-    /// - `false` (default, Wu 2019 / SciSciNet convention): returns `f64::NAN`.
+    /// - `false` (default, Wu et al. 2019 convention): returns `f64::NAN`.
     /// - `true` (strict Funk & Owen-Smith 2017 convention): returns `0.0` for `disruption`,
     ///   `d_disrupt`, and `d_consolidate` whenever `nk > 0` (`f64::NAN` only if `|R(p)| == 0`
     ///   or `ni + nj + nk == 0`). `di_nok` and `m_index` remain `f64::NAN` when uncited.

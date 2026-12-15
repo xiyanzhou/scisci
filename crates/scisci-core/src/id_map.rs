@@ -5,14 +5,13 @@
 //! [`INVALID_NODE_ID`]).
 //!
 //! # Fast paths
-//! 1. Direct lookup: dense numeric or single-prefix OpenAlex-style IDs (`0..direct_limit`) index
-//!    directly into a flat `Vec<NodeId>` without hashing or string allocation.
-//! 2. Bit-packed numeric/prefixed map: sparse `u64` or OpenAlex-style prefix+digits IDs
-//!    (`W2741809807`, `A1234`, `I42`, `S10`, `C9`, `T7`, `F5`) are packed into a `u64` key in an
-//!    [`FxHashMap`] without allocating `String`s.
-//! 3. General UTF-8 string interner: arbitrary strings (DOIs, WOS UIDs, Semantic Scholar hashes,
-//!    or leading-zero strings like `"00123"`) are stored contiguously in a packed byte arena and
-//!    indexed via [`FxHashMap<Box<str>, NodeId>`] for lossless roundtripping.
+//! 1. Direct lookup: dense `u64` IDs in `0..direct_limit` index directly into a flat `Vec<NodeId>`
+//!    without hashing or string allocation.
+//! 2. Numeric hash map: sparse `u64` IDs (and canonical decimal integer strings without leading
+//!    zeros) are stored in an [`FxHashMap<u64, NodeId>`] without allocating `String`s.
+//! 3. General UTF-8 string interner: arbitrary strings (DOIs, hashes, or leading-zero strings
+//!    like `"00123"`) are stored contiguously in a packed byte arena and indexed via
+//!    [`FxHashMap<Box<str>, NodeId>`] for lossless roundtripping.
 
 use std::fmt::{self, Write as _};
 
@@ -27,36 +26,26 @@ pub type NodeId = u32;
 /// Sentinel value representing a missing or unmapped [`NodeId`].
 pub const INVALID_NODE_ID: NodeId = u32::MAX;
 
-/// Default upper bound for the zero-hash direct-indexed lookup array (262,144 entries = max 1 MiB).
+/// Default upper bound for the direct-indexed lookup array (262,144 entries = max 1 MiB).
 ///
 /// The array grows lazily only up to the largest in-range ID actually inserted, so sparse
-/// large-ID datasets (such as OpenAlex 10-digit IDs) incur zero direct-array memory overhead.
+/// large-ID datasets incur zero direct-array memory overhead.
 pub const DEFAULT_DIRECT_LIMIT: usize = 1 << 18;
 
 const TAG_ARENA: u64 = 1u64 << 63;
 const TAG_LARGE_U64: u64 = 1u64 << 62;
-const MAX_INLINE_NUM: u64 = (1u64 << 56) - 1;
-const PREFIX_SHIFT: u32 = 56;
-const PREFIX_MASK: u64 = 0x1F;
+const MAX_INLINE_NUM: u64 = (1u64 << 62) - 1;
 const ARENA_OFFSET_SHIFT: u32 = 24;
 const ARENA_LEN_MASK: u64 = (1u64 << 24) - 1;
 const MAX_ARENA_STR_LEN: usize = ARENA_LEN_MASK as usize;
 const MAX_ARENA_OFFSET: usize = ((1u64 << 39) - 1) as usize;
-const UNSET_DIRECT_PREFIX: u8 = u8::MAX;
 
 /// Borrowed view of a resolved external identifier stored inside [`IdInterner`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExternalId<'a> {
-    /// Plain unsigned 64-bit integer identifier (e.g., PubMed PMID, S2 CorpusId, synthetic ID).
+    /// Plain unsigned 64-bit integer identifier.
     U64(u64),
-    /// Single ASCII uppercase letter prefix + non-negative integer (e.g., OpenAlex `W2741809807`).
-    Prefixed {
-        /// ASCII uppercase prefix byte (`b'A'..=b'Z'`).
-        prefix: u8,
-        /// Unsigned numeric suffix.
-        id: u64,
-    },
-    /// Arbitrary UTF-8 string identifier (e.g., DOI, WOS UID, Semantic Scholar hash).
+    /// Arbitrary UTF-8 string identifier.
     Str(&'a str),
 }
 
@@ -64,101 +53,52 @@ impl fmt::Display for ExternalId<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Self::U64(v) => write!(f, "{v}"),
-            Self::Prefixed { prefix, id } => write!(f, "{}{id}", char::from(prefix)),
             Self::Str(s) => f.write_str(s),
         }
     }
 }
 
-/// Strip an OpenAlex entity URL prefix (`https://openalex.org/` or `http://openalex.org/`)
-/// if present, returning the short canonical ID (e.g. `"W2741809807"`).
-#[inline]
-pub fn strip_openalex_url(raw: &str) -> &str {
-    raw.strip_prefix("https://openalex.org/")
-        .or_else(|| raw.strip_prefix("http://openalex.org/"))
-        .unwrap_or(raw)
-}
-
-/// Parse a canonical plain integer (`"12345"`) or OpenAlex-style prefixed ID (`"W2741809807"`).
+/// Parse a canonical decimal unsigned 64-bit integer string (e.g., `"0"`, `"12345"`).
 ///
-/// Returns `Some((prefix_byte, numeric_id))` where `prefix_byte == 0` for plain integers and
-/// `prefix_byte` is in `b'A'..=b'Z'` for prefixed IDs. Rejects leading zeros (except `"0"` or
-/// `"W0"`) so strings like `"00123"` fall back to the string arena and roundtrip losslessly.
+/// Rejects leading zeros (except `"0"`) so strings like `"00123"` fall back to the string
+/// arena and roundtrip losslessly.
 #[inline]
-pub fn parse_prefixed_u64(s: &str) -> Option<(u8, u64)> {
+fn parse_canonical_u64(s: &str) -> Option<u64> {
     let bytes = s.as_bytes();
     if bytes.is_empty() {
         return None;
     }
-
-    let (prefix, digits) = if bytes[0].is_ascii_uppercase() {
-        if bytes.len() < 2 {
-            return None;
-        }
-        (bytes[0], &bytes[1..])
-    } else {
-        (0u8, bytes)
-    };
-
-    // Preserve leading zeros losslessly via the string arena.
-    if digits.len() > 1 && digits[0] == b'0' {
+    if bytes.len() > 1 && bytes[0] == b'0' {
         return None;
     }
-
     let mut acc: u64 = 0;
-    for &b in digits {
+    for &b in bytes {
         if !b.is_ascii_digit() {
             return None;
         }
         acc = acc.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
     }
-
-    // Prefixed inline representation supports 56-bit numeric suffixes (~7.2e16).
-    if prefix != 0 && acc > MAX_INLINE_NUM {
-        return None;
-    }
-
-    Some((prefix, acc))
+    Some(acc)
 }
 
-#[inline]
-fn encode_prefix(prefix: u8) -> Result<u8> {
-    if prefix == 0 {
-        Ok(0)
-    } else if prefix.is_ascii_uppercase() {
-        Ok(prefix - b'A' + 1)
-    } else {
-        Err(ScisciError::InvalidId(format!(
-            "prefix byte must be 0 or ASCII uppercase 'A'..='Z', got {prefix:#x}"
-        )))
-    }
-}
-
-#[inline]
-const fn pack_inline(prefix_code: u8, num: u64) -> u64 {
-    ((prefix_code as u64) << PREFIX_SHIFT) | num
-}
-
-/// High-speed bidirectional interner mapping external IDs to dense [`NodeId`] (`u32`) values.
+/// Bidirectional interner mapping external `u64` or UTF-8 string IDs to dense [`NodeId`] (`u32`).
 #[derive(Debug, Clone)]
 pub struct IdInterner {
-    /// Maximum numeric value eligible for zero-hash direct array indexing.
+    /// Maximum numeric value eligible for direct array indexing.
     direct_limit: usize,
-    /// Latched `prefix_code` (`0` for plain `u64`, `1..=26` for `'A'..='Z'`, `u8::MAX` if unset).
-    direct_prefix: u8,
-    /// Zero-hash direct-indexed lookup table (`INVALID_NODE_ID` for absent entries).
+    /// Direct-indexed lookup table (`INVALID_NODE_ID` for absent entries).
     direct: Vec<NodeId>,
-    /// Fast packed `(prefix_code << 56) | num` -> `NodeId` map for sparse/secondary numeric IDs.
+    /// Hash map for sparse `u64` IDs within `MAX_INLINE_NUM`.
     numeric_map: FxHashMap<u64, NodeId>,
-    /// Overflow map for plain `u64` values exceeding 56 bits.
+    /// Overflow map for `u64` values exceeding 62 bits.
     large_u64_map: FxHashMap<u64, NodeId>,
-    /// Backing storage for plain `u64` values exceeding 56 bits.
+    /// Backing storage for `u64` values exceeding 62 bits.
     large_u64s: Vec<u64>,
-    /// General UTF-8 string map for non-numeric IDs (DOIs, WOS UIDs, DBLP keys, S2 hashes, etc.).
+    /// General UTF-8 string map for non-numeric IDs.
     string_map: FxHashMap<Box<str>, NodeId>,
     /// Contiguous UTF-8 byte arena for reverse lookup of general strings.
     string_arena: Vec<u8>,
-    /// Compact 8-byte tagged reverse lookup table indexed by `NodeId`.
+    /// 8-byte tagged reverse lookup table indexed by `NodeId`.
     reverse: Vec<u64>,
 }
 
@@ -179,9 +119,9 @@ impl IdInterner {
         Self::with_capacity_and_direct_limit(capacity, DEFAULT_DIRECT_LIMIT)
     }
 
-    /// Create a new interner with a custom zero-hash direct-table limit.
+    /// Create a new interner with a custom direct-table limit.
     ///
-    /// Pass `0` to disable direct-table indexing completely (always using `FxHashMap`).
+    /// Pass `0` to disable direct-table indexing (always using `FxHashMap`).
     pub fn with_direct_limit(direct_limit: usize) -> Self {
         Self::with_capacity_and_direct_limit(0, direct_limit)
     }
@@ -190,7 +130,6 @@ impl IdInterner {
     pub fn with_capacity_and_direct_limit(capacity: usize, direct_limit: usize) -> Self {
         Self {
             direct_limit,
-            direct_prefix: UNSET_DIRECT_PREFIX,
             direct: Vec::new(),
             numeric_map: FxHashMap::default(),
             large_u64_map: FxHashMap::default(),
@@ -213,7 +152,7 @@ impl IdInterner {
         self.reverse.is_empty()
     }
 
-    /// Current length of the zero-hash direct lookup table (for diagnostics and testing).
+    /// Current length of the direct lookup table (for diagnostics and testing).
     #[inline]
     pub fn direct_table_len(&self) -> usize {
         self.direct.len()
@@ -253,48 +192,40 @@ impl IdInterner {
     }
 
     #[inline]
-    fn try_intern_inline(&mut self, prefix_code: u8, num: u64) -> Result<NodeId> {
-        let packed = pack_inline(prefix_code, num);
-
+    fn try_intern_inline(&mut self, num: u64) -> Result<NodeId> {
         if (num as usize) < self.direct_limit {
-            if self.direct_prefix == UNSET_DIRECT_PREFIX {
-                self.direct_prefix = prefix_code;
-            }
-            if self.direct_prefix == prefix_code {
-                let idx = num as usize;
-                if idx < self.direct.len() {
-                    let existing = self.direct[idx];
-                    if existing != INVALID_NODE_ID {
-                        return Ok(existing);
-                    }
-                } else {
-                    self.direct.resize(idx + 1, INVALID_NODE_ID);
+            let idx = num as usize;
+            if idx < self.direct.len() {
+                let existing = self.direct[idx];
+                if existing != INVALID_NODE_ID {
+                    return Ok(existing);
                 }
-                let node = self.next_node_id()?;
-                self.reverse.push(packed);
-                self.direct[idx] = node;
-                return Ok(node);
+            } else {
+                self.direct.resize(idx + 1, INVALID_NODE_ID);
             }
+            let node = self.next_node_id()?;
+            self.reverse.push(num);
+            self.direct[idx] = node;
+            return Ok(node);
         }
 
-        if let Some(&node) = self.numeric_map.get(&packed) {
+        if let Some(&node) = self.numeric_map.get(&num) {
             return Ok(node);
         }
 
         let node = self.next_node_id()?;
-        self.reverse.push(packed);
-        self.numeric_map.insert(packed, node);
+        self.reverse.push(num);
+        self.numeric_map.insert(num, node);
         Ok(node)
     }
 
     #[inline]
-    fn get_inline(&self, prefix_code: u8, num: u64) -> Option<NodeId> {
-        if prefix_code == self.direct_prefix && (num as usize) < self.direct_limit {
+    fn get_inline(&self, num: u64) -> Option<NodeId> {
+        if (num as usize) < self.direct_limit {
             let existing = *self.direct.get(num as usize)?;
             return (existing != INVALID_NODE_ID).then_some(existing);
         }
-        let packed = pack_inline(prefix_code, num);
-        self.numeric_map.get(&packed).copied()
+        self.numeric_map.get(&num).copied()
     }
 
     fn try_intern_arena_str(&mut self, s: &str) -> Result<NodeId> {
@@ -326,7 +257,7 @@ impl IdInterner {
     /// Intern a plain `u64` identifier, returning its dense [`NodeId`].
     pub fn try_intern_u64(&mut self, id: u64) -> Result<NodeId> {
         if id <= MAX_INLINE_NUM {
-            return self.try_intern_inline(0, id);
+            return self.try_intern_inline(id);
         }
 
         if let Some(&node) = self.large_u64_map.get(&id) {
@@ -352,57 +283,17 @@ impl IdInterner {
     #[inline]
     pub fn get_u64(&self, id: u64) -> Option<NodeId> {
         if id <= MAX_INLINE_NUM {
-            self.get_inline(0, id)
+            self.get_inline(id)
         } else {
             self.large_u64_map.get(&id).copied()
         }
     }
 
-    /// Intern an ASCII uppercase prefix + `u64` identifier (e.g., `b'W', 2741809807`).
-    ///
-    /// Passing `prefix == 0` is equivalent to [`Self::try_intern_u64`].
-    pub fn try_intern_prefixed(&mut self, prefix: u8, id: u64) -> Result<NodeId> {
-        if prefix == 0 {
-            return self.try_intern_u64(id);
-        }
-        let prefix_code = encode_prefix(prefix)?;
-        if id <= MAX_INLINE_NUM {
-            self.try_intern_inline(prefix_code, id)
-        } else {
-            let formatted = format!("{}{id}", char::from(prefix));
-            self.try_intern_arena_str(&formatted)
-        }
-    }
-
-    /// Intern a prefixed identifier, panicking on invalid prefix or `u32::MAX` overflow.
-    #[inline]
-    pub fn intern_prefixed(&mut self, prefix: u8, id: u64) -> NodeId {
-        self.try_intern_prefixed(prefix, id)
-            .expect("invalid prefix or node ID capacity exceeded")
-    }
-
-    /// Look up a prefixed identifier without inserting it.
-    #[inline]
-    pub fn get_prefixed(&self, prefix: u8, id: u64) -> Option<NodeId> {
-        if prefix == 0 {
-            return self.get_u64(id);
-        }
-        if !prefix.is_ascii_uppercase() {
-            return None;
-        }
-        if id <= MAX_INLINE_NUM {
-            self.get_inline(prefix - b'A' + 1, id)
-        } else {
-            let formatted = format!("{}{id}", char::from(prefix));
-            self.string_map.get(formatted.as_str()).copied()
-        }
-    }
-
-    /// Intern an arbitrary UTF-8 identifier, automatically using the zero-hash / numeric fast
-    /// paths whenever `s` is a canonical decimal integer or OpenAlex-style prefix+digits ID.
+    /// Intern an arbitrary UTF-8 identifier, using the numeric fast path when `s` is a canonical
+    /// decimal integer without leading zeros.
     pub fn try_intern_str(&mut self, s: &str) -> Result<NodeId> {
-        if let Some((prefix, num)) = parse_prefixed_u64(s) {
-            return self.try_intern_prefixed(prefix, num);
+        if let Some(num) = parse_canonical_u64(s) {
+            return self.try_intern_u64(num);
         }
         self.try_intern_arena_str(s)
     }
@@ -417,28 +308,10 @@ impl IdInterner {
     /// Look up a string identifier without inserting it or allocating on the heap.
     #[inline]
     pub fn get_str(&self, s: &str) -> Option<NodeId> {
-        if let Some((prefix, num)) = parse_prefixed_u64(s) {
-            return self.get_prefixed(prefix, num);
+        if let Some(num) = parse_canonical_u64(s) {
+            return self.get_u64(num);
         }
         self.string_map.get(s).copied()
-    }
-
-    /// Intern an OpenAlex identifier, normalizing `https://openalex.org/W...` URLs to `W...`.
-    #[inline]
-    pub fn try_intern_openalex(&mut self, s: &str) -> Result<NodeId> {
-        self.try_intern_str(strip_openalex_url(s))
-    }
-
-    /// Intern an OpenAlex identifier, normalizing OpenAlex URL prefixes to short IDs.
-    #[inline]
-    pub fn intern_openalex(&mut self, s: &str) -> NodeId {
-        self.intern_str(strip_openalex_url(s))
-    }
-
-    /// Look up an OpenAlex identifier (accepting either full URL or short `W...` form).
-    #[inline]
-    pub fn get_openalex(&self, s: &str) -> Option<NodeId> {
-        self.get_str(strip_openalex_url(s))
     }
 
     /// Batch-intern a slice of `u64` identifiers.
@@ -496,24 +369,15 @@ impl IdInterner {
             let idx = (tag & MAX_INLINE_NUM) as usize;
             return self.large_u64s.get(idx).copied().map(ExternalId::U64);
         }
-        let prefix_code = ((tag >> PREFIX_SHIFT) & PREFIX_MASK) as u8;
-        let id = tag & MAX_INLINE_NUM;
-        if prefix_code == 0 {
-            Some(ExternalId::U64(id))
-        } else {
-            Some(ExternalId::Prefixed {
-                prefix: b'A' + (prefix_code - 1),
-                id,
-            })
-        }
+        Some(ExternalId::U64(tag & MAX_INLINE_NUM))
     }
 
-    /// Resolve a dense [`NodeId`] to a plain `u64` if it was stored as an unprefixed integer.
+    /// Resolve a dense [`NodeId`] to a plain `u64` if it was stored as an integer.
     #[inline]
     pub fn resolve_u64(&self, node: NodeId) -> Option<u64> {
         match self.resolve(node)? {
             ExternalId::U64(v) => Some(v),
-            ExternalId::Prefixed { .. } | ExternalId::Str(_) => None,
+            ExternalId::Str(_) => None,
         }
     }
 
@@ -540,35 +404,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_prefixed_handles_valid_and_edge_cases() {
-        assert_eq!(parse_prefixed_u64("0"), Some((0, 0)));
-        assert_eq!(parse_prefixed_u64("42"), Some((0, 42)));
-        assert_eq!(parse_prefixed_u64("W0"), Some((b'W', 0)));
-        assert_eq!(parse_prefixed_u64("W2741809807"), Some((b'W', 2741809807)));
-        assert_eq!(parse_prefixed_u64("A123"), Some((b'A', 123)));
-        assert_eq!(parse_prefixed_u64("Z999"), Some((b'Z', 999)));
-        assert_eq!(
-            parse_prefixed_u64("18446744073709551615"),
-            Some((0, u64::MAX))
-        );
+    fn parse_canonical_u64_handles_valid_and_edge_cases() {
+        assert_eq!(parse_canonical_u64("0"), Some(0));
+        assert_eq!(parse_canonical_u64("42"), Some(42));
+        assert_eq!(parse_canonical_u64("18446744073709551615"), Some(u64::MAX));
 
         // Leading zeros must fall back to string arena for lossless roundtrip.
-        assert_eq!(parse_prefixed_u64("00"), None);
-        assert_eq!(parse_prefixed_u64("00123"), None);
-        assert_eq!(parse_prefixed_u64("W00123"), None);
+        assert_eq!(parse_canonical_u64("00"), None);
+        assert_eq!(parse_canonical_u64("00123"), None);
 
-        // Non-canonical strings must fall back to string arena.
-        assert_eq!(parse_prefixed_u64(""), None);
-        assert_eq!(parse_prefixed_u64("W"), None);
-        assert_eq!(parse_prefixed_u64("w123"), None);
-        assert_eq!(parse_prefixed_u64("W123a"), None);
-        assert_eq!(parse_prefixed_u64("10.1038/nature12373"), None);
-        assert_eq!(parse_prefixed_u64("WOS:000123456700001"), None);
-        assert_eq!(parse_prefixed_u64("https://openalex.org/W123"), None);
+        // Non-numeric strings must fall back to string arena.
+        assert_eq!(parse_canonical_u64(""), None);
+        assert_eq!(parse_canonical_u64("P123"), None);
+        assert_eq!(parse_canonical_u64("10.1038/nature12373"), None);
+        assert_eq!(parse_canonical_u64("WOS:000123456700001"), None);
     }
 
     #[test]
-    fn dense_u64_uses_zero_hash_direct_table() {
+    fn dense_u64_uses_direct_table() {
         let mut interner = IdInterner::with_direct_limit(1024);
         let n0 = interner.intern_u64(10);
         let n1 = interner.intern_u64(0);
@@ -600,57 +453,19 @@ mod tests {
     }
 
     #[test]
-    fn openalex_prefixed_ids_avoid_string_allocations() {
+    fn sparse_large_u64_ids_do_not_allocate_direct_table() {
         let mut interner = IdInterner::new();
-        let w1 = interner.intern_str("W2741809807");
-        let w2 = interner.intern_openalex("https://openalex.org/W2741809807");
-        let w3 = interner.intern_openalex("http://openalex.org/W42");
-        let a1 = interner.intern_str("A42");
-
-        assert_eq!(w1, w2);
-        assert_ne!(w1, w3);
-        assert_ne!(w3, a1);
-        assert_eq!(interner.string_table_len(), 0);
-        // W42 latched direct table to prefix 'W', size 43; W2741809807 stayed in numeric_map.
-        assert_eq!(interner.direct_table_len(), 43);
-
-        assert_eq!(
-            interner.get_openalex("https://openalex.org/W2741809807"),
-            Some(w1)
-        );
-        assert_eq!(interner.get_str("W42"), Some(w3));
-        assert_eq!(interner.get_str("A42"), Some(a1));
-        assert_eq!(interner.get_str("I42"), None);
-
-        assert_eq!(
-            interner.resolve(w1),
-            Some(ExternalId::Prefixed {
-                prefix: b'W',
-                id: 2741809807
-            })
-        );
-        assert_eq!(
-            interner.resolve_to_string(w1),
-            Some("W2741809807".to_owned())
-        );
-        assert_eq!(interner.resolve_to_string(w3), Some("W42".to_owned()));
-        assert_eq!(interner.resolve_to_string(a1), Some("A42".to_owned()));
-        assert_eq!(interner.resolve_u64(w1), None);
-    }
-
-    #[test]
-    fn sparse_large_ids_do_not_allocate_direct_table() {
-        let mut interner = IdInterner::new();
-        let ids = ["W2741809807", "W3123456789", "W1999999999"];
+        let ids = ["2741809807", "3123456789", "1999999999"];
         let mapped = interner.intern_str_iter(ids);
 
         assert_eq!(mapped, vec![0, 1, 2]);
         assert_eq!(interner.direct_table_len(), 0);
         assert_eq!(interner.string_table_len(), 0);
+        assert_eq!(interner.resolve_u64(0), Some(2_741_809_807));
     }
 
     #[test]
-    fn large_u64_overflow_roundtrips_cleanly() {
+    fn large_u64_overflow_roundtrips() {
         let mut interner = IdInterner::new();
         let huge = u64::MAX - 7;
         let n1 = interner.intern_u64(huge);
@@ -671,14 +486,13 @@ mod tests {
             "journals/cacm/Knuth74",
             "00123",
             "123",
-            "W00123",
-            "W123",
+            "P00123",
+            "P123",
             "649def34f8be52c8b66281af98ae884c09aef38b",
             "",
         ];
 
         let nodes: Vec<NodeId> = samples.iter().map(|s| interner.intern_str(s)).collect();
-        // Every distinct sample must receive a distinct dense NodeId.
         assert_eq!(interner.len(), samples.len());
         for (idx, (&s, &node)) in samples.iter().zip(&nodes).enumerate() {
             assert_eq!(node, idx as NodeId);
@@ -686,7 +500,6 @@ mod tests {
             assert_eq!(interner.resolve_to_string(node).as_deref(), Some(s));
         }
 
-        // Reusable buffer formatting matches exact strings.
         let mut buf = String::new();
         for (&s, &node) in samples.iter().zip(&nodes) {
             buf.clear();
@@ -712,23 +525,15 @@ mod tests {
         let mut interner = IdInterner::new();
         let a = interner.intern_u64(100);
         let b = interner.intern_u64(200);
-        let w = interner.intern_str("W2741809807");
+        let s = interner.intern_str("10.1038/nature12373");
 
         assert_eq!(
             interner.get_u64_slice_par(&[100, 999, 200]),
             vec![a, INVALID_NODE_ID, b]
         );
         assert_eq!(
-            interner.get_str_slice_par(&["W2741809807", "missing", "100"]),
-            vec![w, INVALID_NODE_ID, a]
+            interner.get_str_slice_par(&["10.1038/nature12373", "missing", "100"]),
+            vec![s, INVALID_NODE_ID, a]
         );
-    }
-
-    #[test]
-    fn invalid_prefix_returns_error() {
-        let mut interner = IdInterner::new();
-        let err = interner.try_intern_prefixed(b'w', 42).unwrap_err();
-        assert!(matches!(err, ScisciError::InvalidId(_)));
-        assert_eq!(interner.get_prefixed(b'w', 42), None);
     }
 }

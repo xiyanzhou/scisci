@@ -550,9 +550,8 @@ pub fn compute_q_factor_u32(
 /// (Ke, Ferrara, Radicchi & Flammini 2015, *PNAS*) from a dense zero-filled annual citation
 /// count series $c_0, c_1, \dots, c_T$ starting at publication year ($t = 0$).
 ///
-/// - If total citations equal `0`, returns `None` when `null_if_uncited` is `true`
-///   (SciSciNet convention), or `Some(BeautyResult { beauty_coefficient: 0.0, awakening_time: 0 })`
-///   when `false`.
+/// - If total citations equal `0`, returns `None` when `null_if_uncited` is `true`,
+///   or `Some(BeautyResult { beauty_coefficient: 0.0, awakening_time: 0 })` when `false`.
 /// - If peak time $t_m = \arg\max_t c_t$ (first index on tie) is `0`, returns $B = 0.0, t_a = 0$.
 /// - Uses exact `i128` numerator comparisons for $d_t$ to guarantee tie-breaking determinism.
 pub fn beauty_coefficient(annual_counts: &[u32], null_if_uncited: bool) -> Option<BeautyResult> {

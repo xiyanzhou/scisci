@@ -1,4 +1,4 @@
-//! Python Arrow bindings for `scisci_core::metrics` scientometric kernels.
+//! Python Arrow bindings for `scisci_core::metrics` kernels.
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -3632,7 +3632,7 @@ pub fn geo_dispersion(
 }
 
 // ============================================================================
-// 11. Embedding-Space Scientometric Kernels (Shibayama 2021; Modern Semantic SciSci)
+// 11. Embedding-Space Metric Kernels (Shibayama 2021; Kozlowski 2022)
 // ============================================================================
 
 /// Compute Shibayama et al. (2021) embedding novelty (pairwise reference cosine distances).

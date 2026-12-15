@@ -135,10 +135,10 @@ class TestArrowBridgeContract(unittest.TestCase):
             )
 
     def test_long_utf8view_strings_and_pyi_stub_parity(self) -> None:
-        # Exercise out-of-line (>12 byte) Utf8View storage (DOIs, WOS UIDs, OpenAlex URLs)
+        # Exercise out-of-line (>12 byte) Utf8View storage (DOIs, long IDs, URLs)
         long_src = pl.Series(
             [
-                "https://openalex.org/W2741809807",
+                "https://example.org/papers/2741809807",
                 "10.1038/s41586-022-05543-x",
                 "WOS:000284910200004",
             ]
@@ -147,7 +147,7 @@ class TestArrowBridgeContract(unittest.TestCase):
             [
                 "10.1038/s41586-022-05543-x",
                 "WOS:000284910200004",
-                "https://openalex.org/W2741809807",
+                "https://example.org/papers/2741809807",
             ]
         )
         lcc = pl.from_arrow(_core.largest_connected_component(long_src, long_dst, mode="strong"))
@@ -156,7 +156,7 @@ class TestArrowBridgeContract(unittest.TestCase):
             sorted(lcc.to_list()),
             sorted(
                 [
-                    "https://openalex.org/W2741809807",
+                    "https://example.org/papers/2741809807",
                     "10.1038/s41586-022-05543-x",
                     "WOS:000284910200004",
                 ]
@@ -599,7 +599,7 @@ class TestGraphBindings(unittest.TestCase):
 
 
 class TestMetricsBindings(unittest.TestCase):
-    """Tests for all 35 scientometric metric bindings in ``scisci._core``."""
+    """Tests for all 35 metric bindings in ``scisci._core``."""
 
     def test_disruption_disruption_nok_and_multidimensional_impact(self) -> None:
         # Focal paper P0 cites refs R1, R2.

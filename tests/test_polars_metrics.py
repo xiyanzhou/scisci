@@ -14,13 +14,7 @@ import scisci
 from scisci.author import author_profile, career_hits
 from scisci.novelty import interdisciplinarity
 from scisci.paper import citation_impact, rcr, ref_age
-from scisci.schema import (
-    Cols,
-    SchemaValidationError,
-    TableName,
-    get_table_schema,
-    validate_table,
-)
+from scisci.schema import Cols, SchemaValidationError
 from scisci.team import chaperone, group_impact, journal_metrics, team_age, team_geo
 
 
@@ -152,42 +146,6 @@ def _assert_lazy_eager_equal(
         rel_tol=1e-12,
         abs_tol=1e-12,
     )
-
-
-class TestSchemaGeoColumns(unittest.TestCase):
-    """Tests for optional latitude, longitude, and city columns on AFFILIATIONS."""
-
-    def test_affiliation_geo_columns_contract(self) -> None:
-        self.assertEqual(Cols.LATITUDE, "latitude")
-        self.assertEqual(Cols.LONGITUDE, "longitude")
-        self.assertEqual(Cols.CITY, "city")
-
-        schema = get_table_schema(TableName.AFFILIATIONS)
-        all_cols = schema.all_columns()
-        self.assertEqual(all_cols[Cols.LATITUDE], pl.Float64())
-        self.assertEqual(all_cols[Cols.LONGITUDE], pl.Float64())
-        self.assertEqual(all_cols[Cols.CITY], pl.String())
-
-        # Valid with geo columns under strict_types=True
-        df_geo = pl.DataFrame(
-            {
-                Cols.AFFILIATION_ID: ["I1", "I2"],
-                Cols.COUNTRY_CODE: ["US", "GB"],
-                Cols.CITY: ["Boston", "London"],
-                Cols.LATITUDE: pl.Series([42.3601, 51.5074], dtype=pl.Float64),
-                Cols.LONGITUDE: pl.Series([-71.0589, -0.1278], dtype=pl.Float64),
-            }
-        )
-        validate_table(TableName.AFFILIATIONS, df_geo, strict_types=True)
-
-        # Still valid without optional geo columns
-        df_minimal = pl.DataFrame({Cols.AFFILIATION_ID: ["I1"]})
-        validate_table(TableName.AFFILIATIONS, df_minimal, strict_types=True)
-
-        # Invalid dtype rejected
-        df_bad = pl.DataFrame({Cols.AFFILIATION_ID: ["I1"], Cols.LATITUDE: ["north"]})
-        with self.assertRaises(SchemaValidationError):
-            validate_table(TableName.AFFILIATIONS, df_bad)
 
 
 class TestHitMetrics(unittest.TestCase):

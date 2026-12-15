@@ -1,4 +1,4 @@
-//! Embedding-space scientometric kernels (Shibayama, Yin & Matsumoto 2021 *PLOS ONE*;
+//! Embedding-space metric kernels (Shibayama, Yin & Matsumoto 2021 *PLOS ONE*;
 //! Kozlowski et al. 2022 *PNAS*).
 //!
 //! Pre-normalizes contiguous row-major `f32` or `f64` embedding matrices into unit-L2 vectors

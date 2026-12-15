@@ -7,7 +7,7 @@
 //!   `cargo run -p scisci-core --example bench_core -- --quick`
 //!
 //! Generates deterministic synthetic citation, authorship, geographic, journal, and 128-d `f32`
-//! embedding workloads, runs all core Rust graph and scientometric kernels, and prints a clean
+//! embedding workloads, runs all core Rust graph and metric kernels, and prints a
 //! Markdown table reporting scale, elapsed time (ms), throughput, and estimated working memory.
 
 #![deny(unsafe_code)]
@@ -383,14 +383,14 @@ fn generate_paper_authors_csr(
 fn bench_id_interner(scale: &BenchScale) -> BenchRow {
     let n = scale.interner_ids;
     let raw_ids: Vec<String> = (0..n)
-        .map(|i| format!("W{}", 2_000_000_000u64 + i as u64))
+        .map(|i| (2_000_000_000u64 + i as u64).to_string())
         .collect();
     let str_refs: Vec<&str> = raw_ids.iter().map(String::as_str).collect();
 
     let t0 = Instant::now();
     let mut interner = IdInterner::with_capacity(n);
     for &id in &str_refs {
-        let _ = interner.intern_openalex(id);
+        let _ = interner.intern_str(id);
     }
     let resolved = interner.get_str_slice_par(&str_refs);
     let elapsed = t0.elapsed();
@@ -398,11 +398,11 @@ fn bench_id_interner(scale: &BenchScale) -> BenchRow {
     black_box(resolved.len());
     assert_eq!(interner.len(), n);
 
-    // Interner uses packed u64 keys in FxHashMap (~16 bytes/entry load-adjusted) + 8-byte reverse tag
+    // Interner uses u64 keys in FxHashMap (~16 bytes/entry load-adjusted) + 8-byte reverse tag
     // + output Vec<NodeId>.
     let est_bytes = n * (16 + size_of::<u64>() + size_of::<NodeId>());
     BenchRow {
-        kernel: "IdInterner (OpenAlex W-IDs intern + par lookup)".to_string(),
+        kernel: "IdInterner (numeric string IDs intern + par lookup)".to_string(),
         scale: format!("{} IDs (2x ops)", format_count(n)),
         elapsed_ms: elapsed.as_secs_f64() * 1_000.0,
         throughput: format_rate(n * 2, elapsed, "ops"),

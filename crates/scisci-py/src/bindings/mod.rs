@@ -1,6 +1,6 @@
 //! Extension submodule registration point for Rust-to-Python Arrow bindings.
 //!
-//! Exposes all graph (`graph.rs`) and scientometric metric (`metrics.rs`) kernels
+//! Exposes all graph (`graph.rs`) and metric (`metrics.rs`) kernels
 //! under the native extension module `scisci._core`.
 
 pub mod graph;
