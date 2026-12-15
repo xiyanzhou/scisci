@@ -12,7 +12,7 @@ class TestPublicExports(unittest.TestCase):
     """Verify top-level ``scisci`` exposes only the clean public API."""
 
     def test_top_level_exports(self) -> None:
-        self.assertEqual(scisci.__version__, "0.3.2")
+        self.assertEqual(scisci.__version__, "0.3.3")
         for attr in (
             "paper",
             "novelty",

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "scisci"
-version = "0.3.2"
+version = "0.3.3"
 description = "A high-performance Python package for Science of Science, informetrics, and network analysis."
 readme = "README.md"
 license = "MIT"

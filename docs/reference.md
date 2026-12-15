@@ -47,7 +47,7 @@ author_impact = scisci.group_impact(
 
 ### `disruption`
 
-Citation disruption ($CD$, $DI_l$, $DI_{\text{nok}}$, $m$-index) or embedding-space semantic disruption. References: [Funk & Owen-Smith](https://doi.org/10.1287/mnsc.2015.2366), [Wu et al.](https://doi.org/10.1038/s41586-019-0941-9), [Bornmann et al.](https://doi.org/10.1162/qss_a_00068), [Park et al.](https://doi.org/10.1038/s41586-022-05543-x).
+Citation disruption (`CD`, `DI_l`, `DI_nok`, `m`-index) or embedding-space semantic disruption. References: [Funk & Owen-Smith](https://doi.org/10.1287/mnsc.2015.2366), [Wu et al.](https://doi.org/10.1038/s41586-019-0941-9), [Bornmann et al.](https://doi.org/10.1162/qss_a_00068), [Park et al.](https://doi.org/10.1038/s41586-022-05543-x).
 
 ```python
 scisci.disruption(
@@ -58,9 +58,9 @@ scisci.disruption(
 )
 ```
 
-- `mode="citation"`: counts citing papers citing only focal $p$ (`ni`), both $p$ and $\ge l$ references (`nj`, $l = \text{threshold\_l}$), and papers citing $\ge \text{nk\_threshold}$ references without $p$ (`nk`). $DI_l = (n_i - n_{j,l}) / (n_i + n_{j,l} + n_k)$, $DI_{\text{nok}} = (n_i - n_{j,l}) / (n_i + n_{j,l})$, $m = DI_l \cdot (n_i + n_{j,l})$. Supports `cite_window=(low, high)` and `ref_window=(low, high)` relative to focal year; uncited papers return `null` unless `zero_if_uncited=True` with $n_k > 0$.
+- `mode="citation"`: counts citing papers citing only focal paper `p` (`ni`), both `p` and at least `threshold_l` references (`nj`), and papers citing at least `nk_threshold` references without `p` (`nk`), computing `DI_l = (ni - nj) / (ni + nj + nk)`, `DI_nok = (ni - nj) / (ni + nj)`, and `m = DI_l * (ni + nj)`. Supports `cite_window=(low, high)` and `ref_window=(low, high)` relative to focal year; uncited papers return `null` unless `zero_if_uncited=True` with `nk > 0`.
   - Output: `[paper_id, disruption, di_nok, d_disrupt, d_consolidate, m_index, ni, nj, nk]`.
-- `mode="semantic"` (requires `paper_embeddings`): L2-normalizes vectors and computes $\text{semantic\_disruption} = d_{\cos}(\boldsymbol{\mu}_C, \boldsymbol{\mu}_R) - d_{\cos}(\boldsymbol{\mu}_C, \hat{\mathbf{e}}_p) \in [-2, 2]$ and citing dispersion.
+- `mode="semantic"` (requires `paper_embeddings`): L2-normalizes vectors and computes `semantic_disruption = d_cos(μ_C, μ_R) - d_cos(μ_C, e_p)` in `[-2, 2]` (where `μ_C` and `μ_R` are the citing and reference centroids and `e_p` is the unit focal embedding) and citing dispersion.
   - Output: `[paper_id, ref_centroid_distance, mean_ref_distance, cite_centroid_distance, cite_ref_centroid_distance, semantic_disruption, citing_semantic_dispersion, valid_ref_count, valid_cite_count]`.
 
 ### `citation_impact`
@@ -97,7 +97,7 @@ scisci.rcr(
 )
 ```
 
-- Computes ACR ($c_p / (Y_{\text{eval}} - y_p)$) and co-citation FCR from `paper_refs` + `paper_jcr` (`weighting in {"unique", "frequency"}`), or accepts precomputed `fcr`/`acr`. Fits per-year benchmark ECR via `regression in {"binned_median_ols", "ols", "quantile_median"}` and optionally median-calibrates so benchmark median RCR = `1.0`.
+- Computes ACR (`c_p / (Y_eval - y_p)`) and co-citation FCR from `paper_refs` + `paper_jcr` (`weighting in {"unique", "frequency"}`), or accepts precomputed `fcr`/`acr`. Fits per-year benchmark ECR via `regression in {"binned_median_ols", "ols", "quantile_median"}` and optionally median-calibrates so benchmark median RCR = `1.0`.
 - Output: `[paper_id, acr, fcr, ecr, rcr]` (plus `year` when `fcr` is passed without `acr`).
 
 ### `depth_breadth`
@@ -112,12 +112,12 @@ scisci.depth_breadth(
 )
 ```
 
-- Evaluates the induced citation subgraph among citing papers $C(p)$ and overlap with focal references $R(p)$.
+- Evaluates the induced citation subgraph among citing papers `C(p)` and overlap with focal references `R(p)`.
 - Output: `[paper_id, citing_count, tr_citing, citation_depth, pcp_citing_gt0, citation_breadth, citing_components, normalized_citing_components, tr_cited, mean_shared_refs, citation_dependence, citation_independence]`.
 
 ### `netnormcite`
 
-Co-citation neighborhood network-normalized citations $C_{\text{norm}}^T$ over a fixed horizon, requiring no field taxonomy. Reference: [Ke et al.](https://doi.org/10.1073/pnas.2309378120).
+Co-citation neighborhood network-normalized citations (`C_norm^T`) over a fixed horizon, requiring no field taxonomy. Reference: [Ke et al.](https://doi.org/10.1073/pnas.2309378120).
 
 ```python
 scisci.netnormcite(
@@ -127,12 +127,12 @@ scisci.netnormcite(
 )
 ```
 
-- Sums annual ratios $c(p, y_p + t) / \bar{c}_t(p)$ over lags $t = 0 \dots \text{horizon\_years}$ against papers co-cited with $p$ in year $y_p + t$.
+- Sums annual ratios `c(p, y_p + t) / c_bar_t(p)` over lags `t = 0 .. horizon_years` against papers co-cited with `p` in year `y_p + t`.
 - Output: `[paper_id, year, cnorm]`.
 
 ### `sleeping_beauty`
 
-Sleeping Beauty coefficient $B$, awakening time $t_a$, and awakening year from annual citations. Reference: [Ke et al.](https://doi.org/10.1073/pnas.1424329112).
+Sleeping Beauty coefficient (`B`), awakening time (`t_a`), and awakening year from annual citations. Reference: [Ke et al.](https://doi.org/10.1073/pnas.1424329112).
 
 ```python
 scisci.sleeping_beauty(
@@ -142,12 +142,12 @@ scisci.sleeping_beauty(
 )
 ```
 
-- Measures cumulative relative deficit below the line connecting $c_0$ to peak annual citation $c_{t_m}$ and locates maximum perpendicular distance $t_a$.
+- Measures cumulative relative deficit below the line connecting `c_0` to peak annual citation `c_{t_m}` and locates maximum perpendicular distance `t_a`.
 - Output: `[paper_id, beauty_coefficient, awakening_time, awakening_year]`.
 
 ### `wsb_impact`
 
-Wang–Song–Barabási mechanistic cumulative citation model fit for relative fitness ($\lambda$), immediacy ($\mu$), longevity ($\sigma$), and asymptotic citations ($c_\infty$). Reference: [Wang et al.](https://doi.org/10.1126/science.1237825).
+Wang–Song–Barabási mechanistic cumulative citation model fit for relative fitness (λ), immediacy (μ), longevity (σ), and asymptotic citations (`c_∞`). Reference: [Wang et al.](https://doi.org/10.1126/science.1237825).
 
 ```python
 scisci.wsb_impact(
@@ -158,12 +158,12 @@ scisci.wsb_impact(
 )
 ```
 
-- Fits $c_i(t) = m(\exp(\lambda_i \Phi((\ln t - \mu_i)/\sigma_i)) - 1)$ with $c_\infty = m(e^{\lambda_i} - 1)$. Papers below `min_citations` or `min_time_points` return `null` parameters and `converged=False`.
+- Fits `c_i(t) = m * (exp(λ_i * Φ((ln(t) - μ_i) / σ_i)) - 1)` with `c_∞ = m * (exp(λ_i) - 1)`. Papers below `min_citations` or `min_time_points` return `null` parameters and `converged=False`.
 - Output: `[paper_id, wsb_lambda, wsb_mu, wsb_sigma, wsb_cinf, sse, converged]`.
 
 ### `ref_age`
 
-Reference age summary statistics ($\Delta t = y_p - y_r$), Price immediacy index, and optional reference-age hotspot flag. Reference: [Mukherjee et al.](https://doi.org/10.1126/sciadv.1601315).
+Reference age summary statistics (`Δt = y_p - y_r`), Price immediacy index, and optional reference-age hotspot flag. Reference: [Mukherjee et al.](https://doi.org/10.1126/sciadv.1601315).
 
 ```python
 scisci.ref_age(
@@ -198,9 +198,9 @@ scisci.novelty(
 ```
 
 - `method="uzzi"`: stratified shuffled-null co-citation z-scores (lower/negative = more atypical; higher/positive = more conventional). Output: `[paper_id, atyp_10pct_z, atyp_median_z, atyp_pairs]`.
-- `method="commonness"`: analytical PMI commonness (`baseline in {"endpoint", "paper_marginal"}`) and $-\ln(C)$ novelty. Output: `[paper_id, commonness_p10, commonness_median, commonness_min, novelty_p10, novelty_median, valid_pairs]`.
+- `method="commonness"`: analytical PMI commonness (`baseline in {"endpoint", "paper_marginal"}`) and `-ln(C)` novelty. Output: `[paper_id, commonness_p10, commonness_median, commonness_min, novelty_p10, novelty_median, valid_pairs]`.
 - `method="recombination"`: first-time item pairs weighted by prior co-citation cosine distance over `cos_window` years (`min_prior_years` burn-in returns `null`). Output: `[paper_id, wang_novelty, new_combination_share, mean_new_combination_distance, max_new_combination_distance, new_combination_count, total_combination_count]`.
-- `method="embedding"` (requires `paper_embeddings`): pairwise cosine distances across cited reference embeddings ($|R_e(p)| \ge 2$). Output: `[paper_id, mean, max, p90, p95, median, std, valid_ref_count]`.
+- `method="embedding"` (requires `paper_embeddings`): pairwise cosine distances across cited reference embeddings (`|R_e(p)| >= 2`). Output: `[paper_id, mean, max, p90, p95, median, std, valid_ref_count]`.
 
 ### `interdisciplinarity`
 
@@ -219,8 +219,8 @@ scisci.interdisciplinarity(
 )
 ```
 
-- `method="rao_stirling"`: $RS(p) = \sum_{i < j} D_{ij} p_i p_j$ using distances computed from citation flows (`norm_mode in {"none", "row", "col"}`, `metric in {"cosine", "euclidean", "l1", "l2"}`) or supplied via `field_distances`. Output: `[paper_id, rao_stirling]`.
-- `method="diversity"`: Shannon entropy, Simpson index, effective fields ($\exp(H_{\text{nat}})$), and `cross_field_share` (`cross_field_mode in {"fractional", "disjoint"}`). Output: `[paper_id, neighbor_count, num_fields, shannon, simpson, effective_fields, cross_field_share]`.
+- `method="rao_stirling"`: `RS(p) = Σ_{i < j} D_ij * p_i * p_j` using distances computed from citation flows (`norm_mode in {"none", "row", "col"}`, `metric in {"cosine", "euclidean", "l1", "l2"}`) or supplied via `field_distances`. Output: `[paper_id, rao_stirling]`.
+- `method="diversity"`: Shannon entropy, Simpson index, effective fields (`exp(H_nat)`), and `cross_field_share` (`cross_field_mode in {"fractional", "disjoint"}`). Output: `[paper_id, neighbor_count, num_fields, shannon, simpson, effective_fields, cross_field_share]`.
 
 ### `field_flows`
 
@@ -258,7 +258,7 @@ scisci.ref_distance(
 
 ### `author_impact`
 
-Author $h$-index, $g$-index, $c$-index (max citations), $p$-index (cited paper count), and Sinatra $Q$-factor in one table. References: [Hirsch](https://doi.org/10.1073/pnas.0507655102), [Egghe](https://doi.org/10.1007/s11192-006-0144-7), [Sinatra et al.](https://doi.org/10.1126/science.aaf5239).
+Author `h`-index, `g`-index, `c`-index (max citations), `p`-index (cited paper count), and Sinatra `Q`-factor in one table. References: [Hirsch](https://doi.org/10.1073/pnas.0507655102), [Egghe](https://doi.org/10.1007/s11192-006-0144-7), [Sinatra et al.](https://doi.org/10.1126/science.aaf5239).
 
 ```python
 scisci.author_impact(
@@ -268,7 +268,7 @@ scisci.author_impact(
 )
 ```
 
-- `metrics` accepts any subset of `("h", "g", "c", "p", "q")`. For `q_factor`, `baseline in {"global_mean", "zero", "fixed"}` controls $\mu_p$ in $Q_a = \exp(\overline{\ln c_p} - \mu_p)$ over cited papers.
+- `metrics` accepts any subset of `("h", "g", "c", "p", "q")`. For `q_factor`, `baseline in {"global_mean", "zero", "fixed"}` controls `μ_p` in `Q_a = exp(mean(ln c_p) - μ_p)` over cited papers.
 - Output: `[author_id]` plus requested columns among `h_index`, `g_index`, `c_index`, `p_index`, `q_factor`.
 
 ### `author_profile`
@@ -290,7 +290,7 @@ scisci.author_profile(
 
 ### `career_hits`
 
-Timing of an author's highest-impact work ($N^*/N$, $t^*/T$) and inter-hit burstiness. References: [Sinatra et al.](https://doi.org/10.1126/science.aaf5239), [Liu et al.](https://doi.org/10.1038/s41586-018-0315-8), [Goh & Barabási](https://doi.org/10.1209/0295-5075/81/48002).
+Timing of an author's highest-impact work (`N*/N`, `t*/T`) and inter-hit burstiness. References: [Sinatra et al.](https://doi.org/10.1126/science.aaf5239), [Liu et al.](https://doi.org/10.1038/s41586-018-0315-8), [Goh & Barabási](https://doi.org/10.1209/0295-5075/81/48002).
 
 ```python
 scisci.career_hits(
@@ -318,7 +318,7 @@ scisci.hotstreak(
 )
 ```
 
-- Fits up to `max_k` disjoint intervals on smoothed $\log_{10}(c_t + \text{log\_offset})$ sequences minimizing $\sqrt{\text{SSE}} + p(k)\lambda$ (`penalty_mode in {"full", "streak_only"}`).
+- Fits up to `max_k` disjoint intervals on smoothed `log10(c_t + log_offset)` sequences minimizing `sqrt(SSE) + p(k) * λ` (`penalty_mode in {"full", "streak_only"}`).
 - Returns `HotStreakResult(authors, streaks)`:
   - `authors`: `[author_id, streak_count, baseline, error, objective, window_size]`
   - `streaks`: `[author_id, streak_index, gamma, start, end, smoothed_start, smoothed_end]`
@@ -338,7 +338,7 @@ scisci.career_pivot(
 ```
 
 - `method="discrete"` (requires `paper_items`): cosine or Jaccard distance (`metric in {"cosine", "jaccard"}`) against prior history (optionally bounded by `previous_k` or `year_window`, with optional IDF or `item_weights`). Output: `[author_id, paper_id, year, pivot_score, similarity, cosine_similarity]`.
-- `method="semantic"` (requires `paper_embeddings`): cosine distance from $\hat{\mathbf{e}}_{p_i}$ to prior embedding sum. Output: `[author_id, paper_id, year, pivot_distance, cosine_similarity, prior_valid_count]`.
+- `method="semantic"` (requires `paper_embeddings`): cosine distance from unit embedding `e_p` to the prior embedding sum. Output: `[author_id, paper_id, year, pivot_distance, cosine_similarity, prior_valid_count]`.
 
 ### `career_topics`
 
@@ -443,7 +443,7 @@ scisci.credit(
 
 ### `journal_metrics`
 
-Venue productivity, $h$-index, annual output, and rolling-window Journal Impact Factor (JIF). References: [Garfield](https://doi.org/10.1126/science.178.4060.471), [Hirsch](https://doi.org/10.1073/pnas.0507655102).
+Venue productivity, `h`-index, annual output, and rolling-window Journal Impact Factor (JIF). References: [Garfield](https://doi.org/10.1126/science.178.4060.471), [Hirsch](https://doi.org/10.1073/pnas.0507655102).
 
 ```python
 scisci.journal_metrics(
@@ -472,7 +472,7 @@ scisci.group_impact(
 )
 ```
 
-- Averages multi-field paper rows before grouping; `fractional_credit=True` weights each entity by $1 / k_p$.
+- Averages multi-field paper rows before grouping; `fractional_credit=True` weights each entity by `1 / k_p`.
 - Output: `[<group_col>, pub_count]` plus `mncs`, `mean_percentile`, `hit_count_<suffix>`, and `pp_top_<suffix>` for whichever impact columns are present.
 
 ---
@@ -515,7 +515,7 @@ scisci.coauthor_net(
 )
 ```
 
-- `weighting in {"count", "newman", "newman_fractional", "inverse_degree"}` ($1/(k-1)$ for Newman, $1/k$ for inverse degree); `focus_constraint in {"full", "subset", "bridge", "ego", "bridge_subset"}`. Output: `[source, target, weight]` (prefixed with `year` when temporal).
+- `weighting in {"count", "newman", "newman_fractional", "inverse_degree"}` (`1 / (k - 1)` for Newman, `1 / k` for inverse degree); `focus_constraint in {"full", "subset", "bridge", "ego", "bridge_subset"}`. Output: `[source, target, weight]` (prefixed with `year` when temporal).
 
 #### `cocitation_net`
 
@@ -607,7 +607,7 @@ scisci.centrality(
 )
 ```
 
-- `method in {"pagerank", "eigenvector"}` (`shift=True` iterates on $A + I$ so bipartite/periodic graphs converge).
+- `method in {"pagerank", "eigenvector"}` (`shift=True` iterates on `A + I` so bipartite/periodic graphs converge).
 - Output: `[<node_col>, score]`, or `(df, ConvergenceMeta)` with `{"converged", "iterations"}` when `return_meta=True`.
 
 #### `communities`
@@ -626,7 +626,7 @@ scisci.communities(
 
 #### `k_core`
 
-Batagelj–Zaveršnik $k$-core decomposition across node shells. Reference: [Seidman](https://doi.org/10.1016/0378-8733(83)90028-X).
+Batagelj–Zaveršnik `k`-core decomposition across node shells. Reference: [Seidman](https://doi.org/10.1016/0378-8733(83)90028-X).
 
 ```python
 scisci.k_core(
