@@ -1,8 +1,14 @@
 <p align="center"><img src="https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/assets/scisci-banner.png?v=3" alt="scisci: Science of Science metrics and networks" width="960"></p>
 
 <p align="center">
+  <a href="https://pypi.org/project/scisci/"><img src="https://img.shields.io/pypi/v/scisci.svg" alt="PyPI version"></a>
+  <a href="https://pypi.org/project/scisci/"><img src="https://img.shields.io/pypi/dm/scisci.svg" alt="PyPI downloads"></a>
+  <a href="https://pypi.org/project/scisci/"><img src="https://img.shields.io/pypi/pyversions/scisci.svg" alt="Python versions"></a>
   <a href="https://github.com/xiyanzhou/scisci/actions/workflows/ci.yml"><img src="https://github.com/xiyanzhou/scisci/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.11%2B-blue.svg" alt="Python 3.11+"></a>
+  <a href="https://github.com/xiyanzhou/scisci/actions/workflows/release.yml"><img src="https://github.com/xiyanzhou/scisci/actions/workflows/release.yml/badge.svg" alt="Release"></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.88%2B-orange.svg" alt="Rust 1.88+"></a>
+  <a href="https://github.com/xiyanzhou/scisci/blob/main/python/scisci/py.typed"><img src="https://img.shields.io/badge/typing-typed-blue.svg" alt="Typed"></a>
+  <a href="https://raw.githubusercontent.com/xiyanzhou/scisci/main/llms.txt"><img src="https://img.shields.io/badge/llms.txt-ready-7c3aed.svg" alt="llms.txt"></a>
   <a href="https://github.com/xiyanzhou/scisci/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT"></a>
 </p>
 
