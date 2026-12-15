@@ -1,12 +1,12 @@
 """Rust-backed sparse graph filtering, centrality, community, and topology analyzers.
 
 All functions accept edge tables as file paths (``.parquet``, ``.csv``, ``.tsv``, ``.ipc``,
-``.ndjson``, globs, ``Path``), Polars ``DataFrame``/``LazyFrame`` objects, or PyArrow
-tables (defaulting to ``[source, target]`` with automatic fallback to
-``[citing_paper_id, cited_paper_id]``), collect only the needed columns via
-``engine="streaming"``, and dispatch over Arrow to ``scisci._core``. ``nodes`` and the
-node-aligned vectors (``personalization``, ``initialization``, ``dangling``) may also be
-given as tables or file paths. Pass ``output=`` to also write the result table to disk.
+``.ndjson``, globs, ``Path``), Polars ``DataFrame``/``LazyFrame`` objects, pandas
+``DataFrame`` objects, or PyArrow tables (defaulting to ``[source, target]`` with
+automatic fallback to ``[citing_paper_id, cited_paper_id]``), collect only the needed
+columns via ``engine="streaming"``, and dispatch over Arrow to ``scisci._core``. ``nodes``
+and the node-aligned vectors (``personalization``, ``initialization``, ``dangling``) may
+also be given as tables or file paths. Pass ``output=`` to write the result table to disk.
 """
 
 from __future__ import annotations
@@ -34,6 +34,8 @@ from scisci._bridge import (
 from scisci.io.tabular import OutputPath, finalize_output
 from scisci.schema import Cols, SchemaValidationError
 
+BackboneMethod = Literal["disparity", "threshold", "schubert_glanzel"]
+CentralityMethod = Literal["pagerank", "eigenvector"]
 ConnectionMode = Literal["weak", "strong"]
 NodeVectorInput: TypeAlias = (
     Sequence[float]
@@ -204,88 +206,32 @@ def _prepare_node_ids_and_vectors(
     return node_series, out_vecs
 
 
-def extract_multiscale_backbone(
+def backbone(
     edges: Frame,
     *,
+    method: BackboneMethod = "disparity",
     alpha: float = 0.05,
     undirected: bool = False,
     keep_degree1: bool = False,
-    source_col: str = "source",
-    target_col: str = "target",
-    weight_col: str = "weight",
-    output: OutputPath | None = None,
-) -> pl.DataFrame:
-    """Extract the Serrano et al. multiscale disparity backbone.
-
-    Returns a Polars ``DataFrame`` with columns ``[source_col, target_col, weight_col]``.
-    """
-    core = _get_core()
-    df, src, dst, w = _collect_edges(
-        edges,
-        source_col=source_col,
-        target_col=target_col,
-        weight_col=weight_col,
-        require_weight=True,
-    )
-    assert w is not None
-    tbl = core.extract_multiscale_backbone(
-        df[src],
-        df[dst],
-        df[w],
-        alpha=alpha,
-        undirected=undirected,
-        keep_degree1=keep_degree1,
-    )
-    return finalize_output(
-        _to_df(tbl, {"source": src, "target": dst, "weight": w}),
-        output,
-        inputs=(edges,),
-    )
-
-
-def schubert_glanzel_normalization(
-    edges: Frame,
-    *,
-    source_col: str = "source",
-    target_col: str = "target",
-    weight_col: str = "weight",
-    output: OutputPath | None = None,
-) -> pl.DataFrame:
-    """Apply Schubert-Glanzel sparse matrix normalization.
-
-    Returns a Polars ``DataFrame`` with columns ``[source_col, target_col, weight_col]``.
-    """
-    core = _get_core()
-    df, src, dst, w = _collect_edges(
-        edges,
-        source_col=source_col,
-        target_col=target_col,
-        weight_col=weight_col,
-        require_weight=True,
-    )
-    assert w is not None
-    tbl = core.schubert_glanzel_normalization(df[src], df[dst], df[w])
-    return finalize_output(
-        _to_df(tbl, {"source": src, "target": dst, "weight": w}),
-        output,
-        inputs=(edges,),
-    )
-
-
-def threshold_network(
-    edges: Frame,
-    *,
-    threshold: float,
+    threshold: float | None = None,
     inclusive: bool = False,
     source_col: str = "source",
     target_col: str = "target",
     weight_col: str = "weight",
     output: OutputPath | None = None,
 ) -> pl.DataFrame:
-    """Filter weighted edges by weight threshold (``w > threshold`` or ``w >= threshold``).
+    """Filter or normalize weighted edges using disparity, threshold, or Schubert-Glanzel.
 
     Returns a Polars ``DataFrame`` with columns ``[source_col, target_col, weight_col]``.
     """
+    if method not in ("disparity", "threshold", "schubert_glanzel"):
+        raise ValueError(
+            f"Unknown backbone method {method!r}; expected 'disparity', 'threshold', or "
+            "'schubert_glanzel'"
+        )
+    if method == "threshold" and threshold is None:
+        raise ValueError("threshold is required when method='threshold'")
+
     core = _get_core()
     df, src, dst, w = _collect_edges(
         edges,
@@ -295,13 +241,28 @@ def threshold_network(
         require_weight=True,
     )
     assert w is not None
-    tbl = core.threshold_network(
-        df[src],
-        df[dst],
-        df[w],
-        threshold=threshold,
-        inclusive=inclusive,
-    )
+
+    if method == "disparity":
+        tbl = core.extract_multiscale_backbone(
+            df[src],
+            df[dst],
+            df[w],
+            alpha=alpha,
+            undirected=undirected,
+            keep_degree1=keep_degree1,
+        )
+    elif method == "threshold":
+        assert threshold is not None
+        tbl = core.threshold_network(
+            df[src],
+            df[dst],
+            df[w],
+            threshold=threshold,
+            inclusive=inclusive,
+        )
+    else:
+        tbl = core.schubert_glanzel_normalization(df[src], df[dst], df[w])
+
     return finalize_output(
         _to_df(tbl, {"source": src, "target": dst, "weight": w}),
         output,
@@ -310,13 +271,15 @@ def threshold_network(
 
 
 @overload
-def sparse_pagerank(
+def centrality(
     edges: Frame,
     *,
+    method: CentralityMethod = "pagerank",
     alpha: float = 0.85,
     max_iter: int = 100,
     tol: float = 1e-6,
     tol_scaled_by_n: bool = False,
+    shift: bool = True,
     nodes: IdInput | None = None,
     personalization: NodeVectorInput | None = None,
     initialization: NodeVectorInput | None = None,
@@ -331,13 +294,15 @@ def sparse_pagerank(
 
 
 @overload
-def sparse_pagerank(
+def centrality(
     edges: Frame,
     *,
+    method: CentralityMethod = "pagerank",
     alpha: float = 0.85,
     max_iter: int = 100,
     tol: float = 1e-6,
     tol_scaled_by_n: bool = False,
+    shift: bool = True,
     nodes: IdInput | None = None,
     personalization: NodeVectorInput | None = None,
     initialization: NodeVectorInput | None = None,
@@ -351,13 +316,15 @@ def sparse_pagerank(
 ) -> tuple[pl.DataFrame, ConvergenceMeta]: ...
 
 
-def sparse_pagerank(
+def centrality(
     edges: Frame,
     *,
+    method: CentralityMethod = "pagerank",
     alpha: float = 0.85,
     max_iter: int = 100,
     tol: float = 1e-6,
     tol_scaled_by_n: bool = False,
+    shift: bool = True,
     nodes: IdInput | None = None,
     personalization: NodeVectorInput | None = None,
     initialization: NodeVectorInput | None = None,
@@ -369,11 +336,16 @@ def sparse_pagerank(
     node_col: str = "node_id",
     output: OutputPath | None = None,
 ) -> pl.DataFrame | tuple[pl.DataFrame, ConvergenceMeta]:
-    """Compute sparse PageRank over a directed unweighted or weighted graph.
+    """Compute PageRank or principal eigenvector centrality over a sparse graph.
 
     Returns a Polars ``DataFrame`` with columns ``[node_col, score]``, or
     ``(df, {"converged": bool, "iterations": int})`` when ``return_meta=True``.
     """
+    if method not in ("pagerank", "eigenvector"):
+        raise ValueError(
+            f"Unknown centrality method {method!r}; expected 'pagerank' or 'eigenvector'"
+        )
+
     core = _get_core()
     df, src, dst, w = _collect_edges(
         edges,
@@ -382,136 +354,65 @@ def sparse_pagerank(
         weight_col=weight_col,
         require_weight=False,
     )
-    node_series, vecs = _prepare_node_ids_and_vectors(
-        nodes,
-        {
-            "personalization": personalization,
-            "initialization": initialization,
-            "dangling": dangling,
-        },
-        id_dtype=df[src].dtype,
-        node_col=node_col,
-    )
-    tbl, meta = core.sparse_pagerank(
-        df[src],
-        df[dst],
-        weights=df[w] if w is not None else None,
-        alpha=alpha,
-        max_iter=max_iter,
-        tol=tol,
-        tol_scaled_by_n=tol_scaled_by_n,
-        node_ids=node_series,
-        personalization=vecs["personalization"],
-        initialization=vecs["initialization"],
-        dangling=vecs["dangling"],
-    )
-    out = _to_df(tbl, {"node_id": node_col})
-    out = finalize_output(
-        out,
-        output,
-        inputs=(edges, nodes, personalization, initialization, dangling),
-    )
+
+    if method == "pagerank":
+        node_series, vecs = _prepare_node_ids_and_vectors(
+            nodes,
+            {
+                "personalization": personalization,
+                "initialization": initialization,
+                "dangling": dangling,
+            },
+            id_dtype=df[src].dtype,
+            node_col=node_col,
+        )
+        tbl, meta = core.sparse_pagerank(
+            df[src],
+            df[dst],
+            weights=df[w] if w is not None else None,
+            alpha=alpha,
+            max_iter=max_iter,
+            tol=tol,
+            tol_scaled_by_n=tol_scaled_by_n,
+            node_ids=node_series,
+            personalization=vecs["personalization"],
+            initialization=vecs["initialization"],
+            dangling=vecs["dangling"],
+        )
+        inputs: tuple[Any, ...] = (edges, nodes, personalization, initialization, dangling)
+    else:
+        node_series, vecs = _prepare_node_ids_and_vectors(
+            nodes,
+            {"initialization": initialization},
+            id_dtype=df[src].dtype,
+            node_col=node_col,
+        )
+        tbl, meta = core.sparse_eigenvector_centrality(
+            df[src],
+            df[dst],
+            weights=df[w] if w is not None else None,
+            max_iter=max_iter,
+            tol=tol,
+            tol_scaled_by_n=tol_scaled_by_n,
+            shift=shift,
+            node_ids=node_series,
+            initialization=vecs["initialization"],
+        )
+        inputs = (edges, nodes, initialization)
+
+    out = finalize_output(_to_df(tbl, {"node_id": node_col}), output, inputs=inputs)
     if return_meta:
         return out, meta
     return out
 
 
 @overload
-def sparse_eigenvector_centrality(
-    edges: Frame,
-    *,
-    max_iter: int = 100,
-    tol: float = 1e-6,
-    tol_scaled_by_n: bool = False,
-    shift: bool = True,
-    nodes: IdInput | None = None,
-    initialization: NodeVectorInput | None = None,
-    return_meta: Literal[False] = False,
-    source_col: str = "source",
-    target_col: str = "target",
-    weight_col: str | None = "weight",
-    node_col: str = "node_id",
-    output: OutputPath | None = None,
-) -> pl.DataFrame: ...
-
-
-@overload
-def sparse_eigenvector_centrality(
-    edges: Frame,
-    *,
-    max_iter: int = 100,
-    tol: float = 1e-6,
-    tol_scaled_by_n: bool = False,
-    shift: bool = True,
-    nodes: IdInput | None = None,
-    initialization: NodeVectorInput | None = None,
-    return_meta: Literal[True],
-    source_col: str = "source",
-    target_col: str = "target",
-    weight_col: str | None = "weight",
-    node_col: str = "node_id",
-    output: OutputPath | None = None,
-) -> tuple[pl.DataFrame, ConvergenceMeta]: ...
-
-
-def sparse_eigenvector_centrality(
-    edges: Frame,
-    *,
-    max_iter: int = 100,
-    tol: float = 1e-6,
-    tol_scaled_by_n: bool = False,
-    shift: bool = True,
-    nodes: IdInput | None = None,
-    initialization: NodeVectorInput | None = None,
-    return_meta: bool = False,
-    source_col: str = "source",
-    target_col: str = "target",
-    weight_col: str | None = "weight",
-    node_col: str = "node_id",
-    output: OutputPath | None = None,
-) -> pl.DataFrame | tuple[pl.DataFrame, ConvergenceMeta]:
-    """Compute sparse principal eigenvector centrality (shifted ``A + I`` by default).
-
-    Returns a Polars ``DataFrame`` with columns ``[node_col, score]``, or
-    ``(df, {"converged": bool, "iterations": int})`` when ``return_meta=True``.
-    """
-    core = _get_core()
-    df, src, dst, w = _collect_edges(
-        edges,
-        source_col=source_col,
-        target_col=target_col,
-        weight_col=weight_col,
-        require_weight=False,
-    )
-    node_series, vecs = _prepare_node_ids_and_vectors(
-        nodes,
-        {"initialization": initialization},
-        id_dtype=df[src].dtype,
-        node_col=node_col,
-    )
-    tbl, meta = core.sparse_eigenvector_centrality(
-        df[src],
-        df[dst],
-        weights=df[w] if w is not None else None,
-        max_iter=max_iter,
-        tol=tol,
-        tol_scaled_by_n=tol_scaled_by_n,
-        shift=shift,
-        node_ids=node_series,
-        initialization=vecs["initialization"],
-    )
-    out = _to_df(tbl, {"node_id": node_col})
-    out = finalize_output(out, output, inputs=(edges, nodes, initialization))
-    if return_meta:
-        return out, meta
-    return out
-
-
-@overload
-def connected_components(
+def components(
     edges: Frame,
     *,
     mode: ConnectionMode = "weak",
+    largest_only: Literal[False] = False,
+    return_edges: bool = False,
     nodes: IdInput | None = None,
     return_meta: Literal[False] = False,
     source_col: str = "source",
@@ -523,10 +424,12 @@ def connected_components(
 
 
 @overload
-def connected_components(
+def components(
     edges: Frame,
     *,
     mode: ConnectionMode = "weak",
+    largest_only: Literal[False] = False,
+    return_edges: bool = False,
     nodes: IdInput | None = None,
     return_meta: Literal[True],
     source_col: str = "source",
@@ -537,10 +440,29 @@ def connected_components(
 ) -> tuple[pl.DataFrame, ComponentsMeta]: ...
 
 
-def connected_components(
+@overload
+def components(
     edges: Frame,
     *,
     mode: ConnectionMode = "weak",
+    largest_only: Literal[True],
+    return_edges: bool = False,
+    nodes: IdInput | None = None,
+    return_meta: Literal[False] = False,
+    source_col: str = "source",
+    target_col: str = "target",
+    weight_col: str | None = "weight",
+    node_col: str = "node_id",
+    output: OutputPath | None = None,
+) -> pl.DataFrame: ...
+
+
+def components(
+    edges: Frame,
+    *,
+    mode: ConnectionMode = "weak",
+    largest_only: bool = False,
+    return_edges: bool = False,
     nodes: IdInput | None = None,
     return_meta: bool = False,
     source_col: str = "source",
@@ -549,11 +471,18 @@ def connected_components(
     node_col: str = "node_id",
     output: OutputPath | None = None,
 ) -> pl.DataFrame | tuple[pl.DataFrame, ComponentsMeta]:
-    """Compute weakly or strongly connected components.
+    """Compute weakly or strongly connected components, or extract the largest component.
 
-    Returns a Polars ``DataFrame`` with columns ``[node_col, component_id]``, or
-    ``(df, {"num_components": int})`` when ``return_meta=True``.
+    When ``largest_only=False`` (default), returns ``[node_col, component_id]`` (or
+    ``(df, {"num_components": int})`` with ``return_meta=True``). When
+    ``largest_only=True``, returns the largest component nodes ``[node_col]`` or induced
+    edges when ``return_edges=True``.
     """
+    if largest_only and return_meta:
+        raise ValueError("return_meta=True is not supported when largest_only=True")
+    if not largest_only and return_edges:
+        raise ValueError("return_edges=True requires largest_only=True")
+
     core = _get_core()
     df, src, dst, w = _collect_edges(
         edges,
@@ -567,6 +496,25 @@ def connected_components(
         if nodes is not None
         else None
     )
+
+    if largest_only:
+        lcc_arr = core.largest_connected_component(
+            df[src],
+            df[dst],
+            weights=df[w] if w is not None else None,
+            node_ids=node_series,
+            mode=mode,
+        )
+        lcc_series = pl.from_arrow(lcc_arr)
+        assert isinstance(lcc_series, pl.Series)
+        lcc_df = pl.DataFrame({node_col: lcc_series})
+        if not return_edges:
+            return finalize_output(lcc_df, output, inputs=(edges, nodes))
+        lcc_edges = df.join(lcc_df, left_on=src, right_on=node_col, how="semi").join(
+            lcc_df, left_on=dst, right_on=node_col, how="semi"
+        )
+        return finalize_output(lcc_edges, output, inputs=(edges, nodes))
+
     tbl, meta = core.connected_components(
         df[src],
         df[dst],
@@ -574,64 +522,14 @@ def connected_components(
         node_ids=node_series,
         mode=mode,
     )
-    out = _to_df(tbl, {"node_id": node_col})
-    out = finalize_output(out, output, inputs=(edges, nodes))
+    out = finalize_output(_to_df(tbl, {"node_id": node_col}), output, inputs=(edges, nodes))
     if return_meta:
         return out, meta
     return out
 
 
-def largest_connected_component(
-    edges: Frame,
-    *,
-    mode: ConnectionMode = "weak",
-    nodes: IdInput | None = None,
-    return_edges: bool = False,
-    source_col: str = "source",
-    target_col: str = "target",
-    weight_col: str | None = "weight",
-    node_col: str = "node_id",
-    output: OutputPath | None = None,
-) -> pl.DataFrame:
-    """Compute the largest weakly or strongly connected component.
-
-    By default returns a 1-column Polars ``DataFrame`` ``[node_col]`` containing the node
-    IDs in the largest connected component. When ``return_edges=True``, returns the induced
-    LCC edge ``DataFrame``.
-    """
-    core = _get_core()
-    df, src, dst, w = _collect_edges(
-        edges,
-        source_col=source_col,
-        target_col=target_col,
-        weight_col=weight_col,
-        require_weight=False,
-    )
-    node_series = (
-        _extract_id_series(nodes, id_dtype=df[src].dtype, col_name=node_col, param_name="nodes")
-        if nodes is not None
-        else None
-    )
-    lcc_arr = core.largest_connected_component(
-        df[src],
-        df[dst],
-        weights=df[w] if w is not None else None,
-        node_ids=node_series,
-        mode=mode,
-    )
-    lcc_series = pl.from_arrow(lcc_arr)
-    assert isinstance(lcc_series, pl.Series)
-    lcc_df = pl.DataFrame({node_col: lcc_series})
-    if not return_edges:
-        return finalize_output(lcc_df, output, inputs=(edges, nodes))
-    lcc_edges = df.join(lcc_df, left_on=src, right_on=node_col, how="semi").join(
-        lcc_df, left_on=dst, right_on=node_col, how="semi"
-    )
-    return finalize_output(lcc_edges, output, inputs=(edges, nodes))
-
-
 @overload
-def louvain_communities(
+def communities(
     edges: Frame,
     *,
     resolution: float = 1.0,
@@ -650,7 +548,7 @@ def louvain_communities(
 
 
 @overload
-def louvain_communities(
+def communities(
     edges: Frame,
     *,
     resolution: float = 1.0,
@@ -668,7 +566,7 @@ def louvain_communities(
 ) -> tuple[pl.DataFrame, LouvainMeta]: ...
 
 
-def louvain_communities(
+def communities(
     edges: Frame,
     *,
     resolution: float = 1.0,
@@ -713,8 +611,7 @@ def louvain_communities(
         max_levels=max_levels,
         seed=seed,
     )
-    out = _to_df(tbl, {"node_id": node_col})
-    out = finalize_output(out, output, inputs=(edges, nodes))
+    out = finalize_output(_to_df(tbl, {"node_id": node_col}), output, inputs=(edges, nodes))
     if return_meta:
         return out, meta
     return out
@@ -758,7 +655,7 @@ def structural_holes(
 
 
 @overload
-def clustering_coefficient(
+def clustering(
     edges: Frame,
     *,
     zero_if_lt2: bool = True,
@@ -772,7 +669,7 @@ def clustering_coefficient(
 
 
 @overload
-def clustering_coefficient(
+def clustering(
     edges: Frame,
     *,
     zero_if_lt2: bool = True,
@@ -785,7 +682,7 @@ def clustering_coefficient(
 ) -> tuple[pl.DataFrame, ClusteringMeta]: ...
 
 
-def clustering_coefficient(
+def clustering(
     edges: Frame,
     *,
     zero_if_lt2: bool = True,
@@ -820,15 +717,14 @@ def clustering_coefficient(
         node_ids=node_series,
         zero_if_lt2=zero_if_lt2,
     )
-    out = _to_df(tbl, {"node_id": node_col})
-    out = finalize_output(out, output, inputs=(edges, nodes))
+    out = finalize_output(_to_df(tbl, {"node_id": node_col}), output, inputs=(edges, nodes))
     if return_meta:
         return out, meta
     return out
 
 
 @overload
-def k_core_decomposition(
+def k_core(
     edges: Frame,
     *,
     nodes: IdInput | None = None,
@@ -841,7 +737,7 @@ def k_core_decomposition(
 
 
 @overload
-def k_core_decomposition(
+def k_core(
     edges: Frame,
     *,
     nodes: IdInput | None = None,
@@ -853,7 +749,7 @@ def k_core_decomposition(
 ) -> tuple[pl.DataFrame, KCoreMeta]: ...
 
 
-def k_core_decomposition(
+def k_core(
     edges: Frame,
     *,
     nodes: IdInput | None = None,
@@ -886,14 +782,15 @@ def k_core_decomposition(
         df[dst],
         node_ids=node_series,
     )
-    out = _to_df(tbl, {"node_id": node_col})
-    out = finalize_output(out, output, inputs=(edges, nodes))
+    out = finalize_output(_to_df(tbl, {"node_id": node_col}), output, inputs=(edges, nodes))
     if return_meta:
         return out, meta
     return out
 
 
 __all__ = [
+    "BackboneMethod",
+    "CentralityMethod",
     "ClusteringMeta",
     "ComponentsMeta",
     "ConnectionMode",
@@ -901,15 +798,11 @@ __all__ = [
     "KCoreMeta",
     "LouvainMeta",
     "NodeVectorInput",
-    "clustering_coefficient",
-    "connected_components",
-    "extract_multiscale_backbone",
-    "k_core_decomposition",
-    "largest_connected_component",
-    "louvain_communities",
-    "schubert_glanzel_normalization",
-    "sparse_eigenvector_centrality",
-    "sparse_pagerank",
+    "backbone",
+    "centrality",
+    "clustering",
+    "communities",
+    "components",
+    "k_core",
     "structural_holes",
-    "threshold_network",
 ]

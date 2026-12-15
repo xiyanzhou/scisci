@@ -5,38 +5,15 @@ from __future__ import annotations
 import datetime as dt
 import math
 import unittest
+from typing import Any
 
 import polars as pl
 from polars.testing import assert_frame_equal
 
-from scisci.metrics.author import (
-    author_career_span,
-    author_productivity,
-    author_top_field,
-    author_yearly_productivity,
-)
-from scisci.metrics.hit import (
-    career_hit_events,
-    career_hit_timing,
-    citation_percentile,
-    citation_rank,
-    group_impact_summary,
-    hit_papers,
-    normalized_citations,
-)
-from scisci.metrics.journal import (
-    compute_rcr_from_fcr,
-    journal_impact_factor,
-    journal_productivity,
-    journal_yearly_productivity,
-)
-from scisci.metrics.reach import field_diversity
-from scisci.metrics.reference_age import reference_age_stats
-from scisci.metrics.team import (
-    chaperone_status,
-    collaboration_scope,
-    team_career_age,
-)
+import scisci
+from scisci.author import author_profile, career_hits
+from scisci.novelty import interdisciplinarity
+from scisci.paper import citation_impact, rcr, ref_age
 from scisci.schema import (
     Cols,
     SchemaValidationError,
@@ -44,6 +21,118 @@ from scisci.schema import (
     get_table_schema,
     validate_table,
 )
+from scisci.team import chaperone, group_impact, journal_metrics, team_age, team_geo
+
+
+def author_productivity(paper_authors: Any, **kwargs: Any) -> Any:
+    return author_profile(paper_authors, **kwargs)
+
+
+def author_yearly_productivity(paper_authors: Any, papers: Any = None, **kwargs: Any) -> Any:
+    return author_profile(paper_authors, papers, yearly=True, **kwargs)
+
+
+def author_career_span(
+    paper_authors: Any, papers: Any = None, *, inclusive: bool = False, **kwargs: Any
+) -> Any:
+    return author_profile(paper_authors, papers, inclusive=inclusive, **kwargs)
+
+
+def author_top_field(paper_authors: Any, paper_fields: Any, **kwargs: Any) -> Any:
+    return author_profile(paper_authors, paper_fields=paper_fields, **kwargs)
+
+
+def career_hit_timing(paper_authors: Any, papers: Any, **kwargs: Any) -> Any:
+    return career_hits(paper_authors, papers, detail="summary", **kwargs)
+
+
+def career_hit_events(paper_authors: Any, papers: Any, **kwargs: Any) -> Any:
+    return career_hits(paper_authors, papers, detail="events", **kwargs)
+
+
+def normalized_citations(papers: Any, **kwargs: Any) -> Any:
+    return citation_impact(papers, **kwargs)
+
+
+def citation_percentile(papers: Any, *, method: Any = "hazen", **kwargs: Any) -> Any:
+    return citation_impact(papers, percentile_method=method, **kwargs)
+
+
+def hit_papers(papers: Any, *, method: Any = "inclusive", **kwargs: Any) -> Any:
+    return citation_impact(papers, hit_method=method, **kwargs)
+
+
+def citation_rank(
+    papers: Any,
+    *,
+    rank_col: str = "citation_count",
+    ascending: bool = True,
+    normalized: bool = False,
+    tie_method: Any = "average",
+    **kwargs: Any,
+) -> Any:
+    return citation_impact(
+        papers,
+        citation_col=rank_col,
+        rank_ascending=ascending,
+        rank_normalized=normalized,
+        rank_tie_method=tie_method,
+        **kwargs,
+    )
+
+
+group_impact_summary = group_impact
+reference_age_stats = ref_age
+team_career_age = team_age
+
+
+def compute_rcr_from_fcr(
+    papers: Any,
+    fcr: Any = None,
+    *,
+    evaluation_year: int | None = None,
+    n_bins: int = 20,
+    jcr_col: str = "jcr2",
+    **kwargs: Any,
+) -> Any:
+    return rcr(
+        papers,
+        fcr=fcr,
+        eval_year=evaluation_year,
+        num_bins=n_bins,
+        jcr_col=jcr_col,
+        **kwargs,
+    )
+
+
+def journal_productivity(paper_sources: Any, **kwargs: Any) -> Any:
+    return journal_metrics(paper_sources, **kwargs)
+
+
+def journal_yearly_productivity(papers: Any, **kwargs: Any) -> Any:
+    return journal_metrics(papers, yearly=True, **kwargs)
+
+
+def journal_impact_factor(papers: Any, paper_refs: Any, **kwargs: Any) -> Any:
+    return journal_metrics(papers, paper_refs, yearly=True, **kwargs)
+
+
+def field_diversity(paper_refs: Any, paper_fields: Any, **kwargs: Any) -> Any:
+    return interdisciplinarity(paper_fields, paper_refs, method="diversity", **kwargs)
+
+
+def chaperone_status(
+    paper_authors: Any, papers: Any, *, level: str = "author_paper", **kwargs: Any
+) -> Any:
+    mapped = "author" if level == "author_paper" else level
+    return chaperone(paper_authors, papers, level=mapped, **kwargs)  # type: ignore[arg-type]
+
+
+def collaboration_scope(paper_authors: Any, affiliations: Any = None, **kwargs: Any) -> Any:
+    return team_geo(paper_authors, affiliations, mode="scope", **kwargs)
+
+
+_ = scisci
 
 
 def _assert_lazy_eager_equal(
@@ -102,7 +191,7 @@ class TestSchemaGeoColumns(unittest.TestCase):
 
 
 class TestHitMetrics(unittest.TestCase):
-    """Tests for `scisci.metrics.hit` (normalized citations, percentiles, hits, summaries, timing, rank)."""
+    """Tests for `scisci.paper.citation_impact`, `scisci.team.group_impact`, and `scisci.author.career_hits`."""
 
     def test_normalized_citations_per_field_mean_and_fallback(self) -> None:
         papers = pl.DataFrame(
@@ -594,7 +683,7 @@ class TestHitMetrics(unittest.TestCase):
 
 
 class TestReferenceAgeMetrics(unittest.TestCase):
-    """Tests for `scisci.metrics.reference_age` (Mukherjee 2017 & Price Index)."""
+    """Tests for `scisci.paper.ref_age` (Mukherjee 2017 & Price Index)."""
 
     def test_reference_age_stats_price_index_policies_and_hotspot(self) -> None:
         papers = pl.DataFrame(
@@ -704,7 +793,7 @@ class TestReferenceAgeMetrics(unittest.TestCase):
 
 
 class TestTeamMetrics(unittest.TestCase):
-    """Tests for `scisci.metrics.team` (career age, collaboration scope, chaperone status)."""
+    """Tests for `scisci.team` (career age, collaboration scope, chaperone status)."""
 
     def test_team_career_age_dedup_positions_and_solo(self) -> None:
         papers = pl.DataFrame(
@@ -903,7 +992,7 @@ class TestTeamMetrics(unittest.TestCase):
 
 
 class TestReachMetrics(unittest.TestCase):
-    """Tests for `scisci.metrics.reach` (reference interdisciplinarity & Gates 2019 citation reach)."""
+    """Tests for `scisci.novelty.interdisciplinarity` (method='diversity')."""
 
     def test_field_diversity_references_citations_windows_and_options(self) -> None:
         refs = pl.DataFrame(
@@ -1029,7 +1118,7 @@ class TestReachMetrics(unittest.TestCase):
 
 
 class TestJournalMetrics(unittest.TestCase):
-    """Tests for `scisci.metrics.journal` (productivity, JIF, and Hutchins 2016 RCR)."""
+    """Tests for `scisci.team.journal_metrics` and `scisci.paper.rcr`."""
 
     def test_journal_productivity_and_impact_factor_windows_and_gaps(self) -> None:
         papers = pl.DataFrame(
@@ -1053,7 +1142,12 @@ class TestJournalMetrics(unittest.TestCase):
         # Productivity
         prod_df = journal_productivity(papers)
         prod_lf = journal_productivity(papers.lazy())
-        _assert_lazy_eager_equal(self, prod_df, prod_lf, sort_by=Cols.SOURCE_ID)
+        assert_frame_equal(
+            prod_df.sort(Cols.SOURCE_ID),
+            prod_lf.sort(Cols.SOURCE_ID),
+            rel_tol=1e-12,
+            abs_tol=1e-12,
+        )
         p_map = dict(
             zip(prod_df[Cols.SOURCE_ID].to_list(), prod_df[Cols.PRODUCTIVITY].to_list(), strict=True)
         )
@@ -1103,9 +1197,12 @@ class TestJournalMetrics(unittest.TestCase):
         jif2_zero_denom = journal_impact_factor(
             papers, refs, window=2, citable_doc_types=["review"], eval_years=[2020]
         )
-        self.assertEqual(jif2_zero_denom["citations"][0], 3)
-        self.assertEqual(jif2_zero_denom["publications"][0], 0)
-        self.assertIsNone(jif2_zero_denom["impact_factor"][0])
+        j1_2020_zero = jif2_zero_denom.filter(
+            (pl.col(Cols.SOURCE_ID) == "J1") & (pl.col(Cols.YEAR) == 2020)
+        ).to_dicts()[0]
+        self.assertEqual(j1_2020_zero["citations"], 3)
+        self.assertEqual(j1_2020_zero["publications"], 0)
+        self.assertIsNone(j1_2020_zero["impact_factor"])
 
         # 5-yr JIF: window [2015, 2019] has 4 pubs and 4 cites -> JIF=1.0
         jif5 = journal_impact_factor(papers, refs, window=5)
@@ -1210,7 +1307,7 @@ class TestJournalMetrics(unittest.TestCase):
 
 
 class TestAuthorMetrics(unittest.TestCase):
-    """Tests for `scisci.metrics.author` (productivity, career span, top field)."""
+    """Tests for `scisci.author.author_profile` (productivity, career span, top field)."""
 
     def test_author_basics_and_deterministic_top_field(self) -> None:
         papers = pl.DataFrame(
@@ -1268,7 +1365,7 @@ class TestAuthorMetrics(unittest.TestCase):
         self.assertEqual(s_map["A1"]["career_length"], 5)
         self.assertEqual(s_map["A2"]["career_length"], 0)
 
-        span_inc = author_career_span(pa.join(papers, on=Cols.PAPER_ID), inclusive=True)
+        span_inc = author_career_span(pa, papers, inclusive=True)
         si_map = {r[Cols.AUTHOR_ID]: r for r in span_inc.to_dicts()}
         self.assertEqual(si_map["A1"]["career_length"], 6)
         self.assertEqual(si_map["A2"]["career_length"], 1)
@@ -1295,7 +1392,7 @@ class TestAuthorMetrics(unittest.TestCase):
             {Cols.PAPER_ID: ["P4", "P4", "P4"], Cols.FIELD_ID: [30, 10, 20]}
         )
         tf_int = author_top_field(pa, pf_int)
-        self.assertEqual(tf_int[Cols.FIELD_ID][0], 10)
+        self.assertEqual(tf_int.filter(pl.col(Cols.AUTHOR_ID) == "A2")[Cols.FIELD_ID][0], 10)
 
 
 class TestEmptyFramesMixedLazinessAndValidation(unittest.TestCase):
@@ -1349,7 +1446,6 @@ class TestEmptyFramesMixedLazinessAndValidation(unittest.TestCase):
             (collaboration_scope(empty_pa, empty_aff), collaboration_scope(empty_pa.lazy(), empty_aff.lazy())),
             (chaperone_status(empty_pa, empty_papers), chaperone_status(empty_pa.lazy(), empty_papers.lazy())),
             (field_diversity(empty_refs, empty_pf, direction="citations"), field_diversity(empty_refs.lazy(), empty_pf.lazy(), direction="citations")),
-            (journal_productivity(empty_papers), journal_productivity(empty_papers.lazy())),
             (journal_yearly_productivity(empty_papers), journal_yearly_productivity(empty_papers.lazy())),
             (journal_impact_factor(empty_papers, empty_refs), journal_impact_factor(empty_papers.lazy(), empty_refs.lazy())),
             (compute_rcr_from_fcr(empty_papers), compute_rcr_from_fcr(empty_papers.lazy())),

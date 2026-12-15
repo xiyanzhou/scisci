@@ -4,7 +4,7 @@ Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``, ``.i
 ``.ndjson``, globs, ``Path``), a Polars ``DataFrame``/``LazyFrame``, or a PyArrow table,
 together with explicit ``*_col`` column names. Rust-backed bipartite projections and
 directed citation subgraphs stream only the needed columns and dispatch over Arrow to
-``scisci._core``. ``trajectory_network`` is implemented in pure lazy/streaming Polars.
+``scisci._core``. ``trajectory_net`` is implemented in pure lazy/streaming Polars.
 Pass ``output="edges.parquet"`` (or ``.csv``/``.tsv``/``.ipc``/``.ndjson``) to also write
 the result to disk.
 """
@@ -25,12 +25,12 @@ from scisci._bridge import (
     _schema_of,
     _to_df,
 )
-from scisci.io.tabular import ColSpec, OutputPath, finalize_output, resolve_table_cols
-from scisci.metrics._polars import (
+from scisci._polars import (
     _preserve_frame_type,
     _require_columns,
     _to_lazy,
 )
+from scisci.io.tabular import ColSpec, OutputPath, finalize_output, resolve_table_cols
 from scisci.schema import Cols
 
 BipartiteMode = Literal["rows", "cols", "coauthorship", "cocitation", "cociting"]
@@ -58,7 +58,7 @@ def _project_bipartite_df(
     temporal_by: TemporalBy = "col",
     upper_triangle: bool = False,
 ) -> pl.DataFrame:
-    """Internal Polars implementation shared by ``project_bipartite`` and named projections."""
+    """Internal Polars implementation shared by ``bipartite_proj`` and named projections."""
     core = _get_core()
     project_row_side = mode in ("rows", "coauthorship", "cocitation")
 
@@ -147,7 +147,7 @@ def _project_bipartite_df(
     return _to_df(tbl, {"year": out_year_col} if years_series is not None else None)
 
 
-def project_bipartite(
+def bipartite_proj(
     edges: Frame,
     *,
     row_col: str,
@@ -191,7 +191,7 @@ def project_bipartite(
     return finalize_output(df, output, inputs=(edges, years))
 
 
-def citation_network(
+def citation_net(
     paper_refs: Frame,
     *,
     papers: Frame | None = None,
@@ -317,7 +317,7 @@ def citation_network(
     return finalize_output(_to_df(tbl, rename), output, inputs=(paper_refs, papers, paper_authors))
 
 
-def coauthorship_network(
+def coauthor_net(
     paper_authors: Frame,
     *,
     papers: Frame | None = None,
@@ -392,7 +392,7 @@ def coauthorship_network(
     return finalize_output(df, output, inputs=(paper_authors, papers))
 
 
-def cocitation_network(
+def cocitation_net(
     paper_refs: Frame,
     *,
     papers: Frame | None = None,
@@ -454,7 +454,7 @@ def cocitation_network(
     return finalize_output(df, output, inputs=(paper_refs, papers))
 
 
-def cociting_network(
+def cociting_net(
     paper_refs: Frame,
     *,
     papers: Frame | None = None,
@@ -516,7 +516,7 @@ def cociting_network(
     return finalize_output(df, output, inputs=(paper_refs, papers))
 
 
-def trajectory_network(
+def trajectory_net(
     events: Frame,
     *,
     entity_col: str = Cols.AUTHOR_ID,
@@ -614,10 +614,10 @@ __all__ = [
     "FocusConstraint",
     "ProjectionWeighting",
     "TemporalBy",
-    "citation_network",
-    "coauthorship_network",
-    "cocitation_network",
-    "cociting_network",
-    "project_bipartite",
-    "trajectory_network",
+    "bipartite_proj",
+    "citation_net",
+    "coauthor_net",
+    "cocitation_net",
+    "cociting_net",
+    "trajectory_net",
 ]

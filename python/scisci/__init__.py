@@ -11,7 +11,7 @@ from __future__ import annotations
 import types
 from typing import Any
 
-from scisci import author, filters, io, metrics, networks, paper, schema, team
+from scisci import author, io, networks, paper, schema, team
 from scisci import novelty as _novelty_mod
 from scisci.author import (
     CareerTopicsResult,
@@ -22,18 +22,6 @@ from scisci.author import (
     career_pivot,
     career_topics,
     hotstreak,
-)
-from scisci.dataset import Dataset, TableSpec
-from scisci.filters import (
-    Filter,
-    doc_type,
-    expr,
-    field,
-    isin,
-    language,
-    source,
-    valid_abstract,
-    year,
 )
 from scisci.io.tabular import (
     ColSpec,
@@ -81,16 +69,7 @@ from scisci.paper import (
     sleeping_beauty,
     wsb_impact,
 )
-from scisci.schema import (
-    CANONICAL_SCHEMAS,
-    Cols,
-    ColumnMapping,
-    SchemaValidationError,
-    TableName,
-    TableSchema,
-    get_table_schema,
-    validate_table,
-)
+from scisci.schema import Cols, SchemaValidationError
 from scisci.team import (
     chaperone,
     credit,
@@ -128,28 +107,21 @@ class _NoveltyNamespace(types.ModuleType):
 
 novelty = _NoveltyNamespace(_novelty_mod)
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
-    "CANONICAL_SCHEMAS",
     "CareerTopicsResult",
     "ClusteringMeta",
     "ColSpec",
     "Cols",
-    "ColumnMapping",
     "ComponentsMeta",
     "ConvergenceMeta",
-    "Dataset",
-    "Filter",
     "HotStreakResult",
     "KCoreMeta",
     "LouvainMeta",
     "OutputPath",
     "SchemaValidationError",
     "TableInput",
-    "TableName",
-    "TableSchema",
-    "TableSpec",
     "__version__",
     "author",
     "author_impact",
@@ -172,21 +144,13 @@ __all__ = [
     "credit",
     "depth_breadth",
     "disruption",
-    "doc_type",
-    "expr",
-    "field",
     "field_flows",
-    "filters",
-    "get_table_schema",
     "group_impact",
     "hotstreak",
     "interdisciplinarity",
     "io",
-    "isin",
     "journal_metrics",
     "k_core",
-    "language",
-    "metrics",
     "netnormcite",
     "networks",
     "novelty",
@@ -198,16 +162,12 @@ __all__ = [
     "scan_table",
     "schema",
     "sleeping_beauty",
-    "source",
     "structural_holes",
     "team",
     "team_age",
     "team_freshness",
     "team_geo",
     "trajectory_net",
-    "valid_abstract",
-    "validate_table",
     "write_table",
     "wsb_impact",
-    "year",
 ]

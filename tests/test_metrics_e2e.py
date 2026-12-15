@@ -1,10 +1,11 @@
-"""End-to-end integration tests for the high-level ``scisci.metrics`` Polars-native API.
+"""End-to-end integration tests for the high-level ``scisci`` Polars-native API.
 
-Exercises every function exported by ``scisci.metrics`` across:
+Exercises the concise public API across ``scisci.paper``, ``scisci.novelty``,
+``scisci.author``, ``scisci.team``, and ``scisci.networks``:
 - Both eager ``pl.DataFrame`` and lazy ``pl.LazyFrame`` inputs (verifying parity)
 - Both string (Polars ``Utf8View``) and integer (``Int64``) IDs
 - Custom keyword-only column overrides and null-row filtering
-- Full ``Dataset`` + ``ColumnMapping`` + ``Filter`` multi-table scientometrics workflow
+- Full Parquet multi-table workflow
 """
 
 from __future__ import annotations
@@ -20,15 +21,11 @@ import polars as pl
 import scisci
 from scisci import (
     Cols,
-    ColumnMapping,
-    Dataset,
-    Filter,
-    TableName,
-    TableSpec,
-    doc_type,
-    metrics,
+    author,
     networks,
-    year,
+    novelty,
+    paper,
+    team,
 )
 
 
@@ -46,101 +43,80 @@ def _sorted_dicts(df: pl.DataFrame, by: list[str]) -> list[dict[str, Any]]:
 
 
 class TestTopLevelExports(unittest.TestCase):
-    """Verify clean 2026 top-level and metrics package exports."""
+    """Verify clean v0.3.0 top-level package exports (no legacy metrics layer)."""
 
-    def test_top_level_and_metrics_all(self) -> None:
+    def test_top_level_and_namespace_exports(self) -> None:
+        self.assertFalse(hasattr(scisci, "metrics"))
+        self.assertFalse(hasattr(scisci, "Dataset"))
+        self.assertFalse(hasattr(scisci, "filters"))
+        self.assertEqual(scisci.__version__, "0.3.0")
+
         for sym in (
             "__version__",
-            "Dataset",
-            "TableSpec",
-            "Filter",
             "Cols",
-            "ColumnMapping",
-            "TableName",
             "schema",
-            "filters",
             "io",
-            "metrics",
+            "paper",
+            "novelty",
+            "author",
+            "team",
             "networks",
         ):
             self.assertTrue(hasattr(scisci, sym), f"scisci missing {sym}")
             self.assertIn(sym, scisci.__all__)
 
-        expected_metrics = {
-            # publication.py
-            "disruption_index",
-            "disruption_nok",
-            "multidimensional_impact",
+        expected_functions = {
+            # paper (8)
+            "disruption",
+            "citation_impact",
+            "rcr",
+            "depth_breadth",
+            "netnormcite",
             "sleeping_beauty",
-            "longterm_impact",
-            "netnormcite_index",
-            "rao_stirling_interdisciplinarity",
-            "field_citation_share",
-            "field_citation_strength",
-            "field_citation_distance",
-            "field_citation_rate",
-            "article_citation_rate",
-            "relative_citation_ratio",
-            # novelty.py
-            "novelty_conventionality",
-            "analytical_commonness",
-            "recombination_novelty",
-            # embedding.py
-            "embedding_novelty",
-            "semantic_reference_distance",
-            "semantic_disruption",
-            "semantic_career_pivot",
-            # credit.py
-            "credit_share",
-            "credit_share_temporal",
-            "diffusion_of_scientific_credit",
-            # author.py
-            "author_productivity",
-            "author_yearly_productivity",
-            "author_career_span",
-            "author_top_field",
-            "h_index",
-            "g_index",
-            "c_index",
-            "p_index",
-            "q_factor",
-            "career_hotstreak",
-            "yearly_productivity_trajectory",
-            "pivot_score",
-            "career_cociting_network_topics",
-            # team.py
-            "team_career_age",
-            "collaboration_scope",
-            "chaperone_status",
+            "wsb_impact",
+            "ref_age",
+            # novelty (4)
+            "novelty",
+            "interdisciplinarity",
+            "field_flows",
+            "ref_distance",
+            # author (6)
+            "author_impact",
+            "author_profile",
+            "career_hits",
+            "hotstreak",
+            "career_pivot",
+            "career_topics",
+            # team (7)
             "team_freshness",
-            "geo_dispersion",
-            "chaperone_venue_index",
-            # journal.py
-            "journal_productivity",
-            "journal_yearly_productivity",
-            "journal_impact_factor",
-            "compute_rcr_from_fcr",
-            "journal_h_index",
-            # hit.py
-            "normalized_citations",
-            "citation_percentile",
-            "hit_papers",
-            "group_impact_summary",
-            "career_hit_timing",
-            "career_hit_events",
-            "citation_rank",
-            # reference_age.py
-            "reference_age_stats",
-            # reach.py
-            "field_diversity",
+            "team_age",
+            "chaperone",
+            "team_geo",
+            "credit",
+            "journal_metrics",
+            "group_impact",
+            # networks (13)
+            "citation_net",
+            "coauthor_net",
+            "cocitation_net",
+            "cociting_net",
+            "bipartite_proj",
+            "trajectory_net",
+            "backbone",
+            "centrality",
+            "communities",
+            "k_core",
+            "components",
+            "clustering",
+            "structural_holes",
         }
-        self.assertTrue(expected_metrics.issubset(set(metrics.__all__)))
-        for name in expected_metrics:
-            self.assertTrue(callable(getattr(metrics, name)), f"{name} is not callable")
+        self.assertTrue(expected_functions.issubset(set(scisci.__all__)))
+        for name in expected_functions:
+            self.assertTrue(callable(getattr(scisci, name)), f"{name} is not callable")
 
 
 class TestPublicationMetricsE2E(unittest.TestCase):
-    """End-to-end tests for all 13 functions in ``scisci.metrics.publication``."""
+    """End-to-end tests for ``scisci.paper`` and ``scisci.novelty`` field-flow functions."""
 
     def test_disruption_nok_and_multidimensional_impact(self) -> None:
         refs = pl.DataFrame(
@@ -183,8 +159,8 @@ class TestPublicationMetricsE2E(unittest.TestCase):
         )
 
         # DataFrame vs LazyFrame parity
-        df_eager = metrics.disruption_index(refs, papers, focus_paper_ids=["P0", "P_UNCITED"])
-        df_lazy = metrics.disruption_index(
+        df_eager = paper.disruption(refs, papers, focus_paper_ids=["P0", "P_UNCITED"])
+        df_lazy = paper.disruption(
             refs.lazy(),
             papers.lazy(),
             focus_paper_ids=pl.DataFrame({Cols.PAPER_ID: ["P0", "P_UNCITED"]}).lazy(),
@@ -198,20 +174,20 @@ class TestPublicationMetricsE2E(unittest.TestCase):
         self.assertIsNone(rows["P_UNCITED"]["disruption"])
 
         # Park 2023 CD_5 (cite_window=(0, 5)) excludes C3 (2022)
-        cd5 = metrics.disruption_index(
+        cd5 = paper.disruption(
             refs.lazy(), papers.lazy(), focus_paper_ids=["P0"], cite_window=(0, 5)
         )
         self.assertEqual((cd5["ni"][0], cd5["nj"][0], cd5["nk"][0]), (1, 1, 1))
 
-        # disruption_nok (eager & lazy)
-        nok_e = metrics.disruption_nok(refs, focus_paper_ids=["P0"])
-        nok_l = metrics.disruption_nok(refs.lazy(), papers.lazy(), focus_paper_ids=["P0"])
+        # di_nok without papers (eager & lazy)
+        nok_e = paper.disruption(refs, focus_paper_ids=["P0"])
+        nok_l = paper.disruption(refs.lazy(), papers.lazy(), focus_paper_ids=["P0"])
         self.assertEqual(nok_e.to_dicts(), nok_l.to_dicts())
         self.assertAlmostEqual(nok_e["di_nok"][0], -1.0 / 3.0, places=12)
 
-        # multidimensional_impact (Bu 2021)
-        mi_e = metrics.multidimensional_impact(refs, papers, focus_paper_ids=["P0"])
-        mi_l = metrics.multidimensional_impact(refs.lazy(), papers.lazy(), focus_paper_ids=["P0"])
+        # depth_breadth (Bu 2021)
+        mi_e = paper.depth_breadth(refs, papers, focus_paper_ids=["P0"])
+        mi_l = paper.depth_breadth(refs.lazy(), papers.lazy(), focus_paper_ids=["P0"])
         _assert_no_nans(mi_e)
         self.assertEqual(mi_e.to_dicts(), mi_l.to_dicts())
         self.assertEqual(mi_e["citing_count"][0], 3)
@@ -221,7 +197,7 @@ class TestPublicationMetricsE2E(unittest.TestCase):
 
         # Int64 IDs + custom column names
         refs_i = pl.DataFrame({"src": [10, 10, 20, 20], "dst": [1, 2, 1, 2]})
-        d_i = metrics.disruption_index(
+        d_i = paper.disruption(
             refs_i.lazy(),
             focus_paper_ids=[10],
             zero_if_uncited=True,
@@ -250,8 +226,8 @@ class TestPublicationMetricsE2E(unittest.TestCase):
         )
         refs_with_yr = refs.with_columns(pl.lit(2005, dtype=pl.Int16).alias(Cols.CITING_YEAR))
 
-        sb_joined = metrics.sleeping_beauty(papers.lazy(), refs.lazy())
-        sb_direct = metrics.sleeping_beauty(papers, refs_with_yr)
+        sb_joined = paper.sleeping_beauty(papers.lazy(), refs.lazy())
+        sb_direct = paper.sleeping_beauty(papers, refs_with_yr)
         _assert_no_nans(sb_joined)
         self.assertEqual(sb_joined.to_dicts(), sb_direct.to_dicts())
         sb_rows = {r[Cols.PAPER_ID]: r for r in sb_joined.to_dicts()}
@@ -283,8 +259,8 @@ class TestPublicationMetricsE2E(unittest.TestCase):
                 Cols.CITED_PAPER_ID: pl.Series([100] * len(citing_ids), dtype=pl.Int64),
             }
         )
-        wsb_e = metrics.longterm_impact(wsb_papers, wsb_refs, min_citations=5)
-        wsb_l = metrics.longterm_impact(wsb_papers.lazy(), wsb_refs.lazy(), min_citations=5)
+        wsb_e = paper.wsb_impact(wsb_papers, wsb_refs, min_citations=5)
+        wsb_l = paper.wsb_impact(wsb_papers.lazy(), wsb_refs.lazy(), min_citations=5)
         _assert_no_nans(wsb_e)
         self.assertEqual(wsb_e.to_dicts(), wsb_l.to_dicts())
         self.assertEqual(wsb_e[Cols.PAPER_ID].dtype, pl.Int64)
@@ -303,10 +279,10 @@ class TestPublicationMetricsE2E(unittest.TestCase):
                 Cols.YEAR: pl.Series([2010, 2010, 2011, 2011, None], dtype=pl.Int16),
             }
         )
-        nnc_e = metrics.netnormcite_index(
+        nnc_e = paper.netnormcite(
             nnc_refs, nnc_papers, focus_paper_ids=["P0", "P_NA"], horizon_years=5
         )
-        nnc_l = metrics.netnormcite_index(
+        nnc_l = paper.netnormcite(
             nnc_refs.lazy(), nnc_papers.lazy(), focus_paper_ids=["P0", "P_NA"], horizon_years=5
         )
         _assert_no_nans(nnc_e)
@@ -335,42 +311,42 @@ class TestPublicationMetricsE2E(unittest.TestCase):
             }
         )
 
-        # field_citation_share (static + temporal, eager + lazy)
-        fcs_e = metrics.field_citation_share(pf, refs)
-        fcs_l = metrics.field_citation_share(pf.lazy(), refs.lazy())
+        # field_flows mode="share" (static + temporal, eager + lazy)
+        fcs_e = novelty.field_flows(pf, refs, mode="share")
+        fcs_l = novelty.field_flows(pf.lazy(), refs.lazy(), mode="share")
         self.assertEqual(fcs_e.to_dicts(), fcs_l.to_dicts())
         fcs_map = {(r["source_field_id"], r["target_field_id"]): r["share"] for r in fcs_e.to_dicts()}
         self.assertAlmostEqual(fcs_map[("F_A", "F_A")], 0.5, places=12)
         self.assertAlmostEqual(fcs_map[("F_A", "F_B")], 0.5, places=12)
 
-        fcs_t = metrics.field_citation_share(pf.lazy(), refs.lazy(), papers=papers.lazy())
+        fcs_t = novelty.field_flows(pf.lazy(), refs.lazy(), papers=papers.lazy(), mode="share")
         self.assertEqual(fcs_t[Cols.YEAR].unique().to_list(), [2021])
 
-        # field_citation_strength (static + temporal)
-        fcst_e = metrics.field_citation_strength(pf, refs, papers)
-        fcst_l = metrics.field_citation_strength(pf.lazy(), refs.lazy(), papers.lazy())
+        # field_flows mode="strength" (static + temporal)
+        fcst_e = novelty.field_flows(pf, refs, papers, mode="strength")
+        fcst_l = novelty.field_flows(pf.lazy(), refs.lazy(), papers.lazy(), mode="strength")
         self.assertEqual(fcst_e.to_dicts(), fcst_l.to_dicts())
-        fcst_t = metrics.field_citation_strength(
-            pf.lazy(), refs.lazy(), papers.lazy(), temporal=True
+        fcst_t = novelty.field_flows(
+            pf.lazy(), refs.lazy(), papers.lazy(), mode="strength", temporal=True
         )
         self.assertEqual(fcst_t.columns, [Cols.YEAR, "source_field_id", "target_field_id", "strength"])
 
-        # field_citation_distance (static + temporal)
-        fcd_e = metrics.field_citation_distance(pf, refs, metric="cosine")
-        fcd_l = metrics.field_citation_distance(pf.lazy(), refs.lazy(), metric="cosine")
+        # field_flows mode="distance" (static + temporal)
+        fcd_e = novelty.field_flows(pf, refs, mode="distance", metric="cosine")
+        fcd_l = novelty.field_flows(pf.lazy(), refs.lazy(), mode="distance", metric="cosine")
         self.assertEqual(fcd_e.to_dicts(), fcd_l.to_dicts())
         expected_d = 1.0 - 1.0 / math.sqrt(2.0)
         self.assertAlmostEqual(fcd_e["distance"][0], expected_d, places=12)
 
-        fcd_t = metrics.field_citation_distance(pf.lazy(), refs.lazy(), papers=papers.lazy())
+        fcd_t = novelty.field_flows(pf.lazy(), refs.lazy(), papers=papers.lazy(), mode="distance")
         self.assertEqual(fcd_t[Cols.YEAR].to_list(), [2021])
 
-        # rao_stirling_interdisciplinarity (auto distance, custom precomputed distance, temporal)
-        rs_e = metrics.rao_stirling_interdisciplinarity(
-            pf, refs, focus_paper_ids=["P3", "P4", "P1"]
+        # interdisciplinarity method="rao_stirling"
+        rs_e = novelty.interdisciplinarity(
+            pf, refs, method="rao_stirling", focus_paper_ids=["P3", "P4", "P1"]
         )
-        rs_l = metrics.rao_stirling_interdisciplinarity(
-            pf.lazy(), refs.lazy(), focus_paper_ids=["P3", "P4", "P1"]
+        rs_l = novelty.interdisciplinarity(
+            pf.lazy(), refs.lazy(), method="rao_stirling", focus_paper_ids=["P3", "P4", "P1"]
         )
         _assert_no_nans(rs_e)
         self.assertEqual(rs_e.to_dicts(), rs_l.to_dicts())
@@ -382,9 +358,10 @@ class TestPublicationMetricsE2E(unittest.TestCase):
         custom_dist = pl.DataFrame(
             {"i_field_id": ["F_A"], "j_field_id": ["F_B"], "distance": [0.8]}
         )
-        rs_cite = metrics.rao_stirling_interdisciplinarity(
+        rs_cite = novelty.interdisciplinarity(
             pf.lazy(),
             refs.lazy(),
+            method="rao_stirling",
             focus_paper_ids=["P2"],
             direction="citations",
             field_distances=custom_dist.lazy(),
@@ -404,13 +381,22 @@ class TestPublicationMetricsE2E(unittest.TestCase):
                 "jcr2": [2.0, 4.0, 8.0, None, None],
             }
         )
-        fcr_e = metrics.field_citation_rate(refs, paper_jcr, focus_paper_ids=["P0"])
-        fcr_l = metrics.field_citation_rate(
-            refs.lazy(), paper_jcr.lazy(), focus_paper_ids=["P0"]
+        jcr_papers = pl.DataFrame(
+            {
+                Cols.PAPER_ID: ["P0", "Q1", "Q2", "C1", "C2"],
+                Cols.CITED_BY_COUNT: [20, 10, 5, 0, 0],
+                Cols.YEAR: pl.Series([2015, 2015, 2015, 2018, 2019], dtype=pl.Int16),
+            }
         )
-        _assert_no_nans(fcr_e)
-        self.assertEqual(fcr_e.to_dicts(), fcr_l.to_dicts())
-        self.assertAlmostEqual(fcr_e["fcr"][0], 6.0, places=12)
+        e2e_rcr_e = paper.rcr(jcr_papers, refs, paper_jcr, eval_year=2025, jcr_col="jcr2")
+        e2e_rcr_l = paper.rcr(
+            jcr_papers.lazy(), refs.lazy(), paper_jcr.lazy(), eval_year=2025, jcr_col="jcr2"
+        )
+        _assert_no_nans(e2e_rcr_e)
+        self.assertEqual(e2e_rcr_e.to_dicts(), e2e_rcr_l.to_dicts())
+        p0_row = e2e_rcr_e.filter(pl.col(Cols.PAPER_ID) == "P0").to_dicts()[0]
+        self.assertAlmostEqual(p0_row["fcr"], 6.0, places=12)
+        self.assertAlmostEqual(p0_row["acr"], 2.0, places=12)
 
         papers = pl.DataFrame(
             {
@@ -419,32 +405,33 @@ class TestPublicationMetricsE2E(unittest.TestCase):
                 Cols.YEAR: pl.Series([2015] * 10, dtype=pl.Int16),
             }
         )
-        acr_e = metrics.article_citation_rate(papers, eval_year=2025)
-        acr_l = metrics.article_citation_rate(papers.lazy(), eval_year=2025)
-        self.assertEqual(acr_e.to_dicts(), acr_l.to_dicts())
-        self.assertAlmostEqual(acr_e["acr"][0], 1.0, places=12)
-
         fcr_df = pl.DataFrame(
             {Cols.PAPER_ID: [f"W{i}" for i in range(10)], "fcr": [float(i + 1) for i in range(10)]}
         )
-        rcr_e = metrics.relative_citation_ratio(
+        rcr_e = paper.rcr(
             papers,
-            acr=acr_e,
             fcr=fcr_df,
+            eval_year=2025,
             benchmark_paper_ids=[f"W{i}" for i in range(0, 10, 2)],
             regression="ols",
             calibrate_median=True,
         )
-        rcr_l = metrics.relative_citation_ratio(
+        rcr_l = paper.rcr(
             papers.lazy(),
-            acr=acr_l.lazy(),
             fcr=fcr_df.lazy(),
+            eval_year=2025,
             benchmark_paper_ids=[f"W{i}" for i in range(0, 10, 2)],
             regression="ols",
             calibrate_median=True,
-        )
+        ).collect(engine="streaming")
         _assert_no_nans(rcr_e)
-        self.assertEqual(rcr_e.to_dicts(), rcr_l.to_dicts())
+        self.assertEqual(
+            _sorted_dicts(rcr_e, [Cols.PAPER_ID]),
+            _sorted_dicts(rcr_l, [Cols.PAPER_ID]),
+        )
+        self.assertAlmostEqual(
+            rcr_e.filter(pl.col(Cols.PAPER_ID) == "W0")["acr"][0], 1.0, places=12
+        )
         bench_rcr = rcr_e.filter(pl.col(Cols.PAPER_ID).is_in([f"W{i}" for i in range(0, 10, 2)]))
         self.assertAlmostEqual(float(bench_rcr["rcr"].median()), 1.0, places=9)
 
@@ -475,18 +462,20 @@ class TestNoveltyEmbeddingCreditE2E(unittest.TestCase):
             }
         )
 
-        nov_e = metrics.novelty_conventionality(
+        nov_e = novelty.novelty(
             refs,
             papers,
             paper_sources,
+            method="uzzi",
             focus_paper_ids=["P1", "P4", "P5"],
             n_samples=20,
             seed=7,
         )
-        nov_l = metrics.novelty_conventionality(
+        nov_l = novelty.novelty(
             refs.lazy(),
             papers.lazy(),
             paper_sources.lazy(),
+            method="uzzi",
             focus_paper_ids=["P1", "P4", "P5"],
             n_samples=20,
             seed=7,
@@ -505,17 +494,21 @@ class TestNoveltyEmbeddingCreditE2E(unittest.TestCase):
                 Cols.CITED_YEAR: pl.Series([2018] * 9, dtype=pl.Int16),
             }
         )
-        nov_pre = metrics.novelty_conventionality(
-            enriched.lazy(), focus_paper_ids=["P1", "P4", "P5"], n_samples=20, seed=7
+        nov_pre = novelty.novelty(
+            enriched.lazy(), method="uzzi", focus_paper_ids=["P1", "P4", "P5"], n_samples=20, seed=7
         )
         self.assertEqual(nov_pre.to_dicts(), nov_e.to_dicts())
 
-        # Lee 2015 analytical_commonness
-        comm_e = metrics.analytical_commonness(
-            refs, papers, paper_sources, baseline="paper_marginal"
+        # Lee 2015 analytical commonness
+        comm_e = novelty.novelty(
+            refs, papers, paper_sources, method="commonness", baseline="paper_marginal"
         )
-        comm_l = metrics.analytical_commonness(
-            refs.lazy(), papers.lazy(), paper_sources.lazy(), baseline="paper_marginal"
+        comm_l = novelty.novelty(
+            refs.lazy(),
+            papers.lazy(),
+            paper_sources.lazy(),
+            method="commonness",
+            baseline="paper_marginal",
         )
         _assert_no_nans(comm_e)
         self.assertEqual(comm_e.to_dicts(), comm_l.to_dicts())
@@ -526,7 +519,7 @@ class TestNoveltyEmbeddingCreditE2E(unittest.TestCase):
             places=12,
         )
 
-        # Wang 2017 / Lin 2022 recombination_novelty (2-year history -> new combo)
+        # Wang 2017 / Lin 2022 recombination novelty (2-year history -> new combo)
         rec_papers = pl.DataFrame(
             {
                 Cols.PAPER_ID: ["P1", "P2", "P3", "R1", "R2", "R3"],
@@ -540,9 +533,15 @@ class TestNoveltyEmbeddingCreditE2E(unittest.TestCase):
                 Cols.CITED_PAPER_ID: ["R1", "R2", "R2", "R3", "R1", "R3"],
             }
         )
-        rec_e = metrics.recombination_novelty(rec_refs, rec_papers, cos_window=3, min_prior_years=1)
-        rec_l = metrics.recombination_novelty(
-            rec_refs.lazy(), rec_papers.lazy(), cos_window=3, min_prior_years=1
+        rec_e = novelty.novelty(
+            rec_refs, rec_papers, method="recombination", cos_window=3, min_prior_years=1
+        )
+        rec_l = novelty.novelty(
+            rec_refs.lazy(),
+            rec_papers.lazy(),
+            method="recombination",
+            cos_window=3,
+            min_prior_years=1,
         )
         _assert_no_nans(rec_e)
         self.assertEqual(rec_e.to_dicts(), rec_l.to_dicts())
@@ -587,9 +586,11 @@ class TestNoveltyEmbeddingCreditE2E(unittest.TestCase):
             }
         )
 
-        # 1. embedding_novelty
-        en_e = metrics.embedding_novelty(refs, embs, focus_paper_ids=["F", "C"])
-        en_l = metrics.embedding_novelty(refs.lazy(), embs.lazy(), focus_paper_ids=["F", "C"])
+        # 1. novelty method="embedding"
+        en_e = novelty.novelty(refs, method="embedding", paper_embeddings=embs, focus_paper_ids=["F", "C"])
+        en_l = novelty.novelty(
+            refs.lazy(), method="embedding", paper_embeddings=embs.lazy(), focus_paper_ids=["F", "C"]
+        )
         _assert_no_nans(en_e)
         self.assertEqual(en_e.to_dicts(), en_l.to_dicts())
         en_rows = {r[Cols.PAPER_ID]: r for r in en_e.to_dicts()}
@@ -597,27 +598,34 @@ class TestNoveltyEmbeddingCreditE2E(unittest.TestCase):
         self.assertAlmostEqual(en_rows["F"]["mean"], 1.0, places=5)
         self.assertIsNone(en_rows["C"]["mean"])
 
-        # 2. semantic_reference_distance
-        srd_e = metrics.semantic_reference_distance(refs, embs, focus_paper_ids=["F"])
-        srd_l = metrics.semantic_reference_distance(refs.lazy(), embs.lazy(), focus_paper_ids=["F"])
+        # 2. ref_distance
+        srd_e = novelty.ref_distance(refs, embs, focus_paper_ids=["F"])
+        srd_l = novelty.ref_distance(refs.lazy(), embs.lazy(), focus_paper_ids=["F"])
         _assert_no_nans(srd_e)
         self.assertEqual(srd_e.to_dicts(), srd_l.to_dicts())
         self.assertAlmostEqual(srd_e["ref_centroid_distance"][0], 1.0, places=5)
 
-        # 3. semantic_disruption (with window & papers)
-        sd_e = metrics.semantic_disruption(
-            refs, embs, papers=papers, focus_paper_ids=["F"], cite_window=(0, 5)
+        # 3. disruption mode="semantic" (with window & papers)
+        sd_e = paper.disruption(
+            refs, papers, mode="semantic", paper_embeddings=embs, focus_paper_ids=["F"], cite_window=(0, 5)
         )
-        sd_l = metrics.semantic_disruption(
-            refs.lazy(), embs.lazy(), papers=papers.lazy(), focus_paper_ids=["F"], cite_window=(0, 5)
+        sd_l = paper.disruption(
+            refs.lazy(),
+            papers.lazy(),
+            mode="semantic",
+            paper_embeddings=embs.lazy(),
+            focus_paper_ids=["F"],
+            cite_window=(0, 5),
         )
         _assert_no_nans(sd_e)
         self.assertEqual(sd_e.to_dicts(), sd_l.to_dicts())
         self.assertAlmostEqual(sd_e["semantic_disruption"][0], 1.0, places=5)
 
-        # 4. semantic_career_pivot
-        scp_e = metrics.semantic_career_pivot(pa, papers, embs, year_window=5)
-        scp_l = metrics.semantic_career_pivot(pa.lazy(), papers.lazy(), embs.lazy(), year_window=5)
+        # 4. career_pivot method="semantic"
+        scp_e = author.career_pivot(pa, papers, method="semantic", paper_embeddings=embs, year_window=5)
+        scp_l = author.career_pivot(
+            pa.lazy(), papers.lazy(), method="semantic", paper_embeddings=embs.lazy(), year_window=5
+        )
         _assert_no_nans(scp_e)
         self.assertEqual(scp_e.to_dicts(), scp_l.to_dicts())
         self.assertIsNone(scp_e["pivot_distance"][0])
@@ -645,25 +653,27 @@ class TestNoveltyEmbeddingCreditE2E(unittest.TestCase):
             }
         )
 
-        # credit_share
-        cs_e = metrics.credit_share(refs, pa, ["P0"])
-        cs_l = metrics.credit_share(refs.lazy(), pa.lazy(), ["P0"])
+        # credit share (static)
+        cs_e = team.credit(refs, pa, ["P0"], method="share")
+        cs_l = team.credit(refs.lazy(), pa.lazy(), ["P0"], method="share")
         _assert_no_nans(cs_e)
         self.assertEqual(cs_e.to_dicts(), cs_l.to_dicts())
         cs_map = dict(zip(cs_e[Cols.AUTHOR_ID].to_list(), cs_e["credit_share"].to_list(), strict=True))
         self.assertAlmostEqual(cs_map["A1"], 0.75, places=12)
         self.assertAlmostEqual(cs_map["A2"], 0.25, places=12)
 
-        # credit_share_temporal
-        cst_e = metrics.credit_share_temporal(refs, pa, papers, ["P0"])
-        cst_l = metrics.credit_share_temporal(refs.lazy(), pa.lazy(), papers.lazy(), ["P0"])
+        # credit share (temporal)
+        cst_e = team.credit(refs, pa, ["P0"], method="share", temporal=True, papers=papers)
+        cst_l = team.credit(
+            refs.lazy(), pa.lazy(), ["P0"], method="share", temporal=True, papers=papers.lazy()
+        )
         self.assertEqual(cst_e.to_dicts(), cst_l.to_dicts())
         self.assertEqual(sorted(cst_e[Cols.YEAR].unique().to_list()), [2020, 2021])
 
-        # diffusion_of_scientific_credit (DataFrame default + return_meta=True)
-        diff_df = metrics.diffusion_of_scientific_credit(refs.lazy(), pa.lazy(), papers=papers.lazy())
-        diff_df2, meta = metrics.diffusion_of_scientific_credit(
-            refs, pa, papers=papers, return_meta=True
+        # credit diffusion (DataFrame default + return_meta=True)
+        diff_df = team.credit(refs.lazy(), pa.lazy(), method="diffusion", papers=papers.lazy())
+        diff_df2, meta = team.credit(
+            refs, pa, method="diffusion", papers=papers, return_meta=True
         )
         self.assertIsInstance(diff_df, pl.DataFrame)
         self.assertTrue(meta["converged"])
@@ -692,23 +702,25 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
             }
         )
 
-        h_e = metrics.h_index(pa, papers)
-        h_l = metrics.h_index(pa.lazy(), papers.lazy())
-        self.assertEqual(_sorted_dicts(h_e, [Cols.AUTHOR_ID]), _sorted_dicts(h_l, [Cols.AUTHOR_ID]))
-        self.assertEqual(dict(zip(h_e[Cols.AUTHOR_ID], h_e["h_index"], strict=True)), {"A1": 4, "A2": 0})
-
-        g_df = metrics.g_index(pa.lazy(), papers.lazy())
-        self.assertEqual(dict(zip(g_df[Cols.AUTHOR_ID], g_df["g_index"], strict=True)), {"A1": 5, "A2": 0})
-
-        c_df = metrics.c_index(pa.lazy(), papers.lazy())
-        self.assertEqual(dict(zip(c_df[Cols.AUTHOR_ID], c_df["c_index"], strict=True)), {"A1": 10, "A2": 0})
-
-        p_df = metrics.p_index(pa.lazy(), papers.lazy())
-        self.assertEqual(dict(zip(p_df[Cols.AUTHOR_ID], p_df["p_index"], strict=True)), {"A1": 5, "A2": 0})
-
-        q_df = metrics.q_factor(pa.lazy(), papers.lazy(), baseline="zero")
-        _assert_no_nans(q_df)
-        q_map = dict(zip(q_df[Cols.AUTHOR_ID], q_df["q_factor"], strict=True))
+        imp_e = author.author_impact(pa, papers, baseline="zero")
+        imp_l = author.author_impact(pa.lazy(), papers.lazy(), baseline="zero")
+        _assert_no_nans(imp_e)
+        self.assertEqual(
+            _sorted_dicts(imp_e, [Cols.AUTHOR_ID]), _sorted_dicts(imp_l, [Cols.AUTHOR_ID])
+        )
+        self.assertEqual(
+            dict(zip(imp_e[Cols.AUTHOR_ID], imp_e["h_index"], strict=True)), {"A1": 4, "A2": 0}
+        )
+        self.assertEqual(
+            dict(zip(imp_e[Cols.AUTHOR_ID], imp_e["g_index"], strict=True)), {"A1": 5, "A2": 0}
+        )
+        self.assertEqual(
+            dict(zip(imp_e[Cols.AUTHOR_ID], imp_e["c_index"], strict=True)), {"A1": 10, "A2": 0}
+        )
+        self.assertEqual(
+            dict(zip(imp_e[Cols.AUTHOR_ID], imp_e["p_index"], strict=True)), {"A1": 5, "A2": 0}
+        )
+        q_map = dict(zip(imp_e[Cols.AUTHOR_ID], imp_e["q_factor"], strict=True))
         self.assertAlmostEqual(q_map["A1"], (10 * 8 * 5 * 4 * 3) ** (1.0 / 5.0), places=10)
         self.assertIsNone(q_map["A2"])
 
@@ -716,11 +728,11 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
         joined_i = pl.DataFrame(
             {"aid": pl.Series([10, 10, 20], dtype=pl.Int64), "citation_count": [5, 3, 1]}
         )
-        hi = metrics.h_index(joined_i.lazy(), author_col="aid")
+        hi = author.author_impact(joined_i.lazy(), metrics=("h",), author_col="aid")
         self.assertEqual(hi["aid"].dtype, pl.Int64)
         self.assertEqual(dict(zip(hi["aid"], hi["h_index"], strict=True)), {10: 2, 20: 1})
 
-        # career_hotstreak (NamedTuple unpack + attribute access)
+        # hotstreak (NamedTuple unpack + attribute access)
         n = 20
         hs_pa = pl.DataFrame(
             {
@@ -735,7 +747,7 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
                 Cols.CITED_BY_COUNT: [1.0] * 6 + [500.0] * 8 + [1.0] * 6 + [5.0] * n,
             }
         )
-        hs_res = metrics.career_hotstreak(
+        hs_res = author.hotstreak(
             hs_pa.lazy(), hs_papers.lazy(), max_k=1, l1_lambda=0.5, hot_only=True
         )
         authors_df, streaks_df = hs_res
@@ -745,23 +757,30 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
         self.assertEqual(a_map["A1"]["streak_count"], 1)
         self.assertEqual(a_map["A2"]["streak_count"], 0)
 
-        # yearly_productivity_trajectory directly on author_yearly_productivity output
+        # author_profile(..., yearly=True, fill_missing_years=True) trajectory fit
         ty = [2000 + i for i in range(11)]
-        tc = [2.0 * i if i <= 5 else 10.0 - (i - 5) for i in range(11)]
-        yearly = pl.DataFrame(
-            {
-                Cols.AUTHOR_ID: ["A1"] * 11,
-                Cols.YEAR: pl.Series(ty, dtype=pl.Int16),
-                "yearly_productivity": tc,
-            }
+        tc = [2 * i if i <= 5 else 10 - (i - 5) for i in range(11)]
+        traj_pids: list[str] = []
+        traj_yrs: list[int] = []
+        for yr_val, cnt in zip(ty, tc, strict=True):
+            for k in range(cnt):
+                traj_pids.append(f"TP_{yr_val}_{k}")
+                traj_yrs.append(yr_val)
+        traj_pa = pl.DataFrame(
+            {Cols.AUTHOR_ID: ["A1"] * len(traj_pids), Cols.PAPER_ID: traj_pids}
         )
-        traj = metrics.yearly_productivity_trajectory(yearly.lazy())
+        traj_papers = pl.DataFrame(
+            {Cols.PAPER_ID: traj_pids, Cols.YEAR: pl.Series(traj_yrs, dtype=pl.Int16)}
+        )
+        traj = author.author_profile(
+            traj_pa.lazy(), traj_papers.lazy(), yearly=True, fill_missing_years=True
+        )
         _assert_no_nans(traj)
         self.assertAlmostEqual(traj["t_break"][0], 2005.0, places=5)
         self.assertAlmostEqual(traj["m1"][0], 2.0, places=5)
         self.assertAlmostEqual(traj["m2"][0], -1.0, places=5)
 
-        # pivot_score (Hill 2025)
+        # career_pivot method="discrete" (Hill 2025)
         piv_pa = pl.DataFrame({Cols.AUTHOR_ID: ["A1", "A1", "A1"], Cols.PAPER_ID: ["P1", "P2", "P3"]})
         piv_papers = pl.DataFrame(
             {
@@ -772,11 +791,16 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
         piv_items = pl.DataFrame(
             {Cols.PAPER_ID: ["P1", "P2", "P3"], Cols.SOURCE_ID: ["J1", "J1", "J2"]}
         )
-        piv_e = metrics.pivot_score(
-            piv_pa, piv_papers, piv_items, year_window=3, strict_prior_year=True
+        piv_e = author.career_pivot(
+            piv_pa, piv_papers, piv_items, method="discrete", year_window=3, strict_prior_year=True
         )
-        piv_l = metrics.pivot_score(
-            piv_pa.lazy(), piv_papers.lazy(), piv_items.lazy(), year_window=3, strict_prior_year=True
+        piv_l = author.career_pivot(
+            piv_pa.lazy(),
+            piv_papers.lazy(),
+            piv_items.lazy(),
+            method="discrete",
+            year_window=3,
+            strict_prior_year=True,
         )
         _assert_no_nans(piv_e)
         self.assertEqual(piv_e.to_dicts(), piv_l.to_dicts())
@@ -784,7 +808,7 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
         self.assertAlmostEqual(piv_e["pivot_score"][1], 0.0, places=12)
         self.assertAlmostEqual(piv_e["pivot_score"][2], 1.0, places=12)
 
-        # career_cociting_network_topics (Zeng 2019)
+        # career_topics (Zeng 2019)
         ct_pa = pl.DataFrame(
             {Cols.AUTHOR_ID: ["A1"] * 6, Cols.PAPER_ID: [f"P{i}" for i in range(6)]}
         )
@@ -812,7 +836,7 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
                 Cols.YEAR: pl.Series([2015, 2016, 2017, 2018, 2019, 2020], dtype=pl.Int16),
             }
         )
-        ct_res = metrics.career_cociting_network_topics(
+        ct_res = author.career_topics(
             ct_pa.lazy(), ct_refs.lazy(), ct_papers.lazy(), seed=42, null_shuffles=10
         )
         ct_p_df, ct_a_df = ct_res
@@ -846,8 +870,8 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
             }
         )
 
-        tf_e = metrics.team_freshness(pa, papers)
-        tf_l = metrics.team_freshness(pa.lazy(), papers.lazy())
+        tf_e = team.team_freshness(pa, papers)
+        tf_l = team.team_freshness(pa.lazy(), papers.lazy())
         _assert_no_nans(tf_e)
         self.assertEqual(tf_e.to_dicts(), tf_l.to_dicts())
         tf_rows = {r[Cols.PAPER_ID]: r for r in tf_e.to_dicts()}
@@ -855,8 +879,8 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
         self.assertAlmostEqual(tf_rows["P2"]["freshness"], 2.0 / 3.0, places=12)
         self.assertIsNone(tf_rows["P3"]["freshness"])
 
-        # geo_dispersion: both (paper_authors, affiliations) and direct coords frame
-        geo_join = metrics.geo_dispersion(pa.lazy(), affs.lazy(), remote_threshold_km=10.0)
+        # team_geo mode="dispersion": both (paper_authors, affiliations) and direct coords frame
+        geo_join = team.team_geo(pa.lazy(), affs.lazy(), mode="dispersion", remote_threshold_km=10.0)
         _assert_no_nans(geo_join)
         g_rows = {r[Cols.PAPER_ID]: r for r in geo_join.to_dicts()}
         self.assertTrue(g_rows["P1"]["is_remote"])
@@ -865,13 +889,13 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
         self.assertIsNone(g_rows["P3"]["is_remote"])
 
         direct_coords = pa.join(affs, on=Cols.AFFILIATION_ID, how="left")
-        geo_direct = metrics.geo_dispersion(direct_coords)
+        geo_direct = team.team_geo(direct_coords, mode="dispersion")
         self.assertEqual(
             _sorted_dicts(geo_join, [Cols.PAPER_ID]),
             _sorted_dicts(geo_direct, [Cols.PAPER_ID]),
         )
 
-        # chaperone_venue_index (with separate paper_sources AND direct source_id on papers)
+        # chaperone level="venue" (with separate paper_sources AND direct source_id on papers)
         chap_papers = pl.DataFrame(
             {
                 Cols.PAPER_ID: ["P1", "P2", "P3"],
@@ -887,11 +911,12 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
             }
         )
         ps = chap_papers.select(Cols.PAPER_ID, Cols.SOURCE_ID)
-        chap_e = metrics.chaperone_venue_index(chap_pa, chap_papers, n_shuffles=20, seed=7)
-        chap_l = metrics.chaperone_venue_index(
+        chap_e = team.chaperone(chap_pa, chap_papers, level="venue", n_shuffles=20, seed=7)
+        chap_l = team.chaperone(
             chap_pa.lazy(),
             chap_papers.drop(Cols.SOURCE_ID).lazy(),
             paper_sources=ps.lazy(),
+            level="venue",
             n_shuffles=20,
             seed=7,
         )
@@ -903,9 +928,9 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
             (1, 1, 1),
         )
 
-        # journal_h_index (direct + via paper_sources, eager + lazy)
-        jh_e = metrics.journal_h_index(papers)
-        jh_l = metrics.journal_h_index(
+        # journal_metrics (h_index + productivity, direct + via paper_sources, eager + lazy)
+        jh_e = team.journal_metrics(papers)
+        jh_l = team.journal_metrics(
             papers.drop(Cols.SOURCE_ID).lazy(), paper_sources=ps.lazy()
         )
         self.assertEqual(jh_e.to_dicts(), jh_l.to_dicts())
@@ -913,42 +938,42 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
         self.assertEqual(jh_e["h_index"][0], 2)
 
 
-class TestFullDatasetWorkflow(unittest.TestCase):
-    """End-to-end Dataset + Parquet + ColumnMapping + Filter + metrics + networks workflow."""
+class TestFullParquetWorkflow(unittest.TestCase):
+    """End-to-end Parquet + LazyFrame multi-table workflow across metrics and networks."""
 
-    def test_parquet_dataset_workflow_matches_readme_patterns(self) -> None:
+    def test_parquet_workflow_matches_readme_patterns(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             raw_papers = pl.DataFrame(
                 {
-                    "paperid": ["W1", "W2", "W3", "W4", "W5", "W6", "W_OLD"],
-                    "pubyear": [2015, 2015, 2016, 2017, 2018, 2019, 1995],
-                    "doctype": ["article", "article", "review", "article", "article", "article", "article"],
-                    "citation_count": [20, 5, 12, 8, 2, 1, 100],
+                    "paper_id": ["W1", "W2", "W3", "W4", "W5", "W6", "W_OLD"],
+                    "year": pl.Series([2015, 2015, 2016, 2017, 2018, 2019, 1995], dtype=pl.Int16),
+                    "doc_type": ["article", "article", "review", "article", "article", "article", "article"],
+                    "cited_by_count": [20, 5, 12, 8, 2, 1, 100],
                 }
             )
             raw_refs = pl.DataFrame(
                 {
-                    "citing_paperid": ["W3", "W3", "W4", "W5", "W5", "W6", "W6", "W1"],
-                    "cited_paperid": ["W1", "W2", "W1", "W3", "W1", "W3", "W4", "W_OLD"],
+                    "citing_paper_id": ["W3", "W3", "W4", "W5", "W5", "W6", "W6", "W1"],
+                    "cited_paper_id": ["W1", "W2", "W1", "W3", "W1", "W3", "W4", "W_OLD"],
                 }
             )
             raw_pa = pl.DataFrame(
                 {
-                    "paperid": ["W1", "W1", "W2", "W3", "W3", "W4", "W5", "W5", "W6"],
-                    "authorid": ["A1", "A2", "A2", "A1", "A3", "A3", "A1", "A2", "A4"],
+                    "paper_id": ["W1", "W1", "W2", "W3", "W3", "W4", "W5", "W5", "W6"],
+                    "author_id": ["A1", "A2", "A2", "A1", "A3", "A3", "A1", "A2", "A4"],
                     "author_position": [1, 2, 1, 1, 2, 1, 1, 2, 1],
                 }
             )
             raw_pf = pl.DataFrame(
                 {
-                    "paperid": ["W1", "W2", "W3", "W4", "W5", "W6"],
-                    "fieldid": ["F_CS", "F_BIO", "F_CS", "F_BIO", "F_CS", "F_CS"],
+                    "paper_id": ["W1", "W2", "W3", "W4", "W5", "W6"],
+                    "field_id": ["F_CS", "F_BIO", "F_CS", "F_BIO", "F_CS", "F_CS"],
                 }
             )
             raw_emb = pl.DataFrame(
                 {
-                    "paperid": ["W1", "W2", "W3", "W4", "W5", "W6"],
+                    "paper_id": ["W1", "W2", "W3", "W4", "W5", "W6"],
                     "embedding": pl.Series(
                         [
                             [1.0, 0.0, 0.0, 0.0],
@@ -968,78 +993,48 @@ class TestFullDatasetWorkflow(unittest.TestCase):
             raw_pf.write_parquet(root / "paper_fields.parquet")
             raw_emb.write_parquet(root / "paper_embeddings.parquet")
 
-            ds = Dataset(
-                {
-                    TableName.PAPERS: TableSpec(
-                        root / "papers.parquet",
-                        mapping=ColumnMapping(
-                            rename={
-                                "paperid": "paper_id",
-                                "pubyear": "year",
-                                "doctype": "doc_type",
-                                "citation_count": "cited_by_count",
-                            },
-                            casts={"year": pl.Int16},
-                        ),
-                    ),
-                    TableName.PAPER_REFS: TableSpec(
-                        root / "paper_refs.parquet",
-                        mapping={"citing_paperid": "citing_paper_id", "cited_paperid": "cited_paper_id"},
-                    ),
-                    TableName.PAPER_AUTHORS: TableSpec(
-                        root / "paper_authors.parquet",
-                        mapping={"paperid": "paper_id", "authorid": "author_id"},
-                    ),
-                    TableName.PAPER_FIELDS: TableSpec(
-                        root / "paper_fields.parquet",
-                        mapping={"paperid": "paper_id", "fieldid": "field_id"},
-                    ),
-                    TableName.PAPER_EMBEDDINGS: TableSpec(
-                        root / "paper_embeddings.parquet",
-                        mapping={"paperid": "paper_id"},
-                    ),
-                }
-            ).filter(year(2000, 2020) & doc_type(["article", "review"]))
-
-            self.assertIsInstance(ds.filters, Filter)
-            self.assertEqual(ds.papers.collect().height, 6)
-
-            # Streaming Polars metrics on Dataset LazyFrames
-            norm_lf = metrics.normalized_citations(
-                ds.papers, paper_fields=ds.paper_fields, multi_field="mean"
+            papers_lf = scisci.scan_table(root / "papers.parquet").filter(
+                pl.col("year").is_between(2000, 2020)
+                & pl.col("doc_type").is_in(["article", "review"])
             )
-            hits_lf = metrics.hit_papers(
-                ds.papers,
-                paper_fields=ds.paper_fields,
+            refs_lf = scisci.scan_table(root / "paper_refs.parquet")
+            pa_lf = scisci.scan_table(root / "paper_authors.parquet")
+            pf_lf = scisci.scan_table(root / "paper_fields.parquet")
+            emb_lf = scisci.scan_table(root / "paper_embeddings.parquet")
+
+            self.assertEqual(papers_lf.collect().height, 6)
+
+            # Streaming Polars metrics on Parquet LazyFrames
+            impact_lf = paper.citation_impact(
+                papers_lf,
+                paper_fields=pf_lf,
                 percentiles=(0.01, 0.05, 0.10),
-                method="fractional",
+                hit_method="fractional",
                 multi_field="mean",
             )
-            author_mncs = metrics.group_impact_summary(
-                norm_lf.join(
-                    hits_lf.select("paper_id", "hit_1pct", "hit_5pct", "hit_10pct"),
-                    on="paper_id",
-                ),
-                ds.paper_authors,
+            author_mncs = team.group_impact(
+                impact_lf,
+                pa_lf,
                 group_col="author_id",
                 fractional_credit=True,
             ).collect(engine="streaming")
             self.assertEqual(author_mncs.height, 4)
 
-            timing_df = metrics.career_hit_timing(ds.paper_authors, ds.papers).collect(
+            timing_df = author.career_hits(pa_lf, papers_lf, detail="summary").collect(
                 engine="streaming"
             )
-            team_age_df = metrics.team_career_age(ds.paper_authors, ds.papers).collect(
+            team_age_df = team.team_age(pa_lf, papers_lf).collect(
                 engine="streaming"
             )
-            ref_age_df = metrics.reference_age_stats(
-                ds.paper_refs, ds.papers, include_hotspot=True
+            ref_age_df = paper.ref_age(
+                refs_lf, papers_lf, include_hotspot=True
             ).collect(engine="streaming")
-            reach_df = metrics.field_diversity(
-                ds.paper_refs,
-                ds.paper_fields,
+            reach_df = novelty.interdisciplinarity(
+                pf_lf,
+                refs_lf,
+                method="diversity",
                 direction="citations",
-                papers=ds.papers,
+                papers=papers_lf,
                 cite_window=(0, 5),
             ).collect(engine="streaming")
             self.assertGreater(timing_df.height, 0)
@@ -1047,47 +1042,47 @@ class TestFullDatasetWorkflow(unittest.TestCase):
             self.assertGreater(ref_age_df.height, 0)
             self.assertGreater(reach_df.height, 0)
 
-            # Rust-backed metrics & networks directly on Dataset LazyFrames
-            cd5 = metrics.disruption_index(ds.paper_refs, ds.papers, cite_window=(0, 5))
-            freshness = metrics.team_freshness(ds.paper_authors, ds.papers)
-            emb_nov = metrics.embedding_novelty(ds.paper_refs, ds.paper_embeddings)
-            coauth = networks.coauthorship_network(ds.paper_authors)
+            # Rust-backed metrics & networks directly on Parquet LazyFrames
+            cd5 = paper.disruption(refs_lf, papers_lf, cite_window=(0, 5))
+            freshness = team.team_freshness(pa_lf, papers_lf)
+            emb_nov = novelty.novelty(
+                refs_lf, method="embedding", paper_embeddings=emb_lf
+            )
+            coauth = networks.coauthor_net(pa_lf)
             holes = networks.structural_holes(coauth)
-            pr = networks.sparse_pagerank(networks.citation_network(ds.paper_refs))
+            pr = networks.centrality(networks.citation_net(refs_lf), method="pagerank")
 
             for df in (cd5, freshness, emb_nov, coauth, holes, pr):
                 _assert_no_nans(df)
                 self.assertGreater(df.height, 0)
 
-            # Verify remaining pure-Polars re-exports through top-level scisci.metrics
+            # Verify remaining pure-Polars pipelines through v0.3.0 public namespaces
             self.assertGreater(
-                metrics.citation_percentile(ds.papers, paper_fields=ds.paper_fields).collect().height,
-                0,
-            )
-            self.assertGreater(metrics.citation_rank(ds.papers).collect().height, 0)
-            self.assertGreater(
-                metrics.career_hit_events(
-                    ds.paper_authors,
-                    ds.papers.join(hits_lf.select("paper_id", "hit_10pct"), on="paper_id"),
+                author.career_hits(
+                    pa_lf,
+                    papers_lf.join(impact_lf.select("paper_id", "hit_10pct"), on="paper_id"),
+                    detail="events",
                     hit_col="hit_10pct",
                 )
                 .collect()
                 .height,
                 0,
             )
-            self.assertGreater(metrics.author_productivity(ds.paper_authors).collect().height, 0)
             self.assertGreater(
-                metrics.author_yearly_productivity(ds.paper_authors, ds.papers).collect().height, 0
+                author.author_profile(
+                    pa_lf, papers_lf, paper_fields=pf_lf
+                )
+                .collect()
+                .height,
+                0,
             )
             self.assertGreater(
-                metrics.author_career_span(ds.paper_authors, ds.papers).collect().height, 0
+                author.author_profile(pa_lf, papers_lf, yearly=True).collect().height, 0
             )
             self.assertGreater(
-                metrics.author_top_field(ds.paper_authors, ds.paper_fields).collect().height, 0
-            )
-            self.assertGreater(
-                metrics.collaboration_scope(
-                    ds.paper_authors.with_columns(pl.lit("I1").alias(Cols.AFFILIATION_ID))
+                team.team_geo(
+                    pa_lf.with_columns(pl.lit("I1").alias(Cols.AFFILIATION_ID)),
+                    mode="scope",
                 )
                 .collect()
                 .height,
@@ -1097,21 +1092,21 @@ class TestFullDatasetWorkflow(unittest.TestCase):
                 {Cols.PAPER_ID: ["W1", "W2", "W3", "W4", "W5", "W6"], Cols.SOURCE_ID: ["S1"] * 6}
             )
             self.assertGreater(
-                metrics.chaperone_status(ds.paper_authors, ds.papers, paper_sources=ps_df.lazy())
+                team.chaperone(pa_lf, papers_lf, paper_sources=ps_df.lazy(), level="author")
                 .collect()
                 .height,
                 0,
             )
-            self.assertGreater(metrics.journal_productivity(ps_df.lazy()).collect().height, 0)
+            self.assertGreater(team.journal_metrics(ps_df.lazy()).height, 0)
             self.assertGreater(
-                metrics.journal_yearly_productivity(ds.papers, paper_sources=ps_df.lazy())
+                team.journal_metrics(papers_lf, paper_sources=ps_df.lazy(), yearly=True)
                 .collect()
                 .height,
                 0,
             )
             self.assertGreater(
-                metrics.journal_impact_factor(
-                    ds.papers, ds.paper_refs, paper_sources=ps_df.lazy()
+                team.journal_metrics(
+                    papers_lf, refs_lf, paper_sources=ps_df.lazy(), yearly=True
                 )
                 .collect()
                 .height,
@@ -1121,7 +1116,7 @@ class TestFullDatasetWorkflow(unittest.TestCase):
                 {Cols.PAPER_ID: ["W1", "W2", "W3", "W4", "W5", "W6"], "fcr": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]}
             )
             self.assertGreater(
-                metrics.compute_rcr_from_fcr(ds.papers, fcr_synth.lazy(), evaluation_year=2025)
+                paper.rcr(papers_lf, fcr=fcr_synth.lazy(), eval_year=2025)
                 .collect()
                 .height,
                 0,

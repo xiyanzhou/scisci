@@ -173,8 +173,6 @@ def is_table_source(obj: Any) -> bool:
         return True
     if isinstance(obj, (pa.Table, pa.RecordBatch, pa_ds.Dataset)):
         return True
-    if type(obj).__name__ == "TableSpec" and hasattr(obj, "scan"):
-        return True
     return (
         type(obj).__module__.startswith("pandas")
         or hasattr(obj, "__arrow_c_stream__")
@@ -189,7 +187,7 @@ def scan_table(source: TableInput) -> pl.LazyFrame:
     ``.csv``/``.txt``, ``.tsv``/``.tab``, ``.ipc``/``.arrow``/``.feather``,
     ``.ndjson``/``.jsonl``; ``.gz`` for the text formats), glob patterns, directories,
     sequences of paths, ``polars.DataFrame``/``LazyFrame``, ``pyarrow.Table``,
-    ``pyarrow.dataset.Dataset``, ``scisci.TableSpec``, and pandas / Arrow C stream /
+    ``pyarrow.dataset.Dataset``, and pandas / Arrow C stream /
     DataFrame-interchange tables.
 
     Raises
@@ -215,8 +213,6 @@ def scan_table(source: TableInput) -> pl.LazyFrame:
         return _arrow_to_lazy(pa.Table.from_batches([source]))
     if isinstance(source, pa_ds.Dataset):
         return pl.scan_pyarrow_dataset(source)
-    if type(source).__name__ == "TableSpec" and hasattr(source, "scan"):
-        return cast("pl.LazyFrame", source.scan())
     if type(source).__module__.startswith("pandas"):
         return pl.from_pandas(source).lazy()
     if hasattr(source, "__arrow_c_stream__") and not isinstance(source, pl.Series):
@@ -447,7 +443,7 @@ def finalize_output(
     - ``(frame, meta)`` tuples: the frame is written, the tuple is returned unchanged (with
       ``frame`` converted to ``pandas.DataFrame`` on pandas input).
     - ``NamedTuple`` / dataclass results such as
-      :class:`~scisci.metrics.author.HotStreakResult` with several frame fields: the first
+      :class:`~scisci.author.HotStreakResult` with several frame fields: the first
       (primary) table is written to ``output`` itself, and each subsequent table is written
       beside it with its field name inserted before the suffix (for example
       ``streaks.parquet`` plus ``streaks.streaks.parquet`` for a primary output of

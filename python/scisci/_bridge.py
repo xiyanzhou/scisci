@@ -1,8 +1,7 @@
 """Internal Polars <-> Arrow C Data Interface bridge helpers for ``scisci``.
 
 Provides streaming column-projection collection, ID-series normalization, column-name
-resolution, and zero-copy Arrow table wrapping shared by ``scisci.metrics`` and
-``scisci.networks``.
+resolution, and zero-copy Arrow table wrapping shared across ``scisci`` modules.
 """
 
 from __future__ import annotations

@@ -9,7 +9,7 @@ import polars as pl
 import pytest
 
 import scisci
-from scisci import author, metrics, networks, novelty, paper, team
+from scisci import author, networks, novelty, paper, team
 
 # Non-canonical column names used to verify column mapping throughout.
 WORK = "work_id"
@@ -232,7 +232,8 @@ EXPECTED_BY_NAMESPACE: dict[str, tuple[Any, tuple[str, ...]]] = {
 
 
 def test_version_and_38_concise_exports() -> None:
-    assert scisci.__version__ == "0.2.0"
+    assert scisci.__version__ == "0.3.0"
+    assert not hasattr(scisci, "metrics")
 
     all_38: list[str] = []
     for ns_name, (mod, names) in EXPECTED_BY_NAMESPACE.items():
@@ -254,13 +255,22 @@ def test_version_and_38_concise_exports() -> None:
     assert len(all_38) == 38
     assert len(set(all_38)) == 38
 
-    # Legacy verbose names stay on scisci.metrics / scisci.networks, not top-level scisci.
+    # scisci.networks exposes ONLY the 13 concise functions + 5 meta TypedDicts.
+    expected_net_all = set(EXPECTED_BY_NAMESPACE["networks"][1]) | {
+        "ClusteringMeta",
+        "ComponentsMeta",
+        "ConvergenceMeta",
+        "KCoreMeta",
+        "LouvainMeta",
+    }
+    assert set(networks.__all__) == expected_net_all
+
+    # Old 0.1.x verbose names are removed from top-level scisci and scisci.networks.
     assert not hasattr(scisci, "h_index")
     assert not hasattr(scisci, "disruption_index")
     assert not hasattr(scisci, "sparse_pagerank")
-    assert callable(metrics.h_index)
-    assert callable(metrics.disruption_index)
-    assert callable(networks.sparse_pagerank)
+    assert not hasattr(networks, "sparse_pagerank")
+    assert not hasattr(networks, "coauthorship_network")
 
 
 # --------------------------------------------------------------------------------------

@@ -1,14 +1,12 @@
-"""End-to-end integration tests for the high-level ``scisci.networks`` Polars-native API.
+"""End-to-end integration tests for ``scisci.networks``.
 
-Exercises every function exported by ``scisci.networks`` across:
-- All 6 builders (``project_bipartite``, ``citation_network``, ``coauthorship_network``,
-  ``cocitation_network``, ``cociting_network``, pure-Polars lazy ``trajectory_network``)
-- All 11 analyzers (``extract_multiscale_backbone``, ``schubert_glanzel_normalization``,
-  ``threshold_network``, ``sparse_pagerank``, ``sparse_eigenvector_centrality``,
-  ``connected_components``, ``largest_connected_component``, ``louvain_communities``,
-  ``structural_holes``, ``clustering_coefficient``, ``k_core_decomposition``)
+Exercises all 13 functions exported by ``scisci.networks`` across:
+- 6 builders (``bipartite_proj``, ``citation_net``, ``coauthor_net``,
+  ``cocitation_net``, ``cociting_net``, pure-Polars lazy ``trajectory_net``)
+- 7 analyzers (``backbone``, ``centrality``, ``components``, ``communities``,
+  ``structural_holes``, ``clustering``, ``k_core``)
 - Both eager ``pl.DataFrame`` and lazy ``pl.LazyFrame`` inputs
-- Both string (Polars ``Utf8View``) and integer (``Int64``) IDs
+- Both string and integer (``Int64``) IDs
 """
 
 from __future__ import annotations
@@ -32,32 +30,35 @@ class TestNetworkExports(unittest.TestCase):
     """Verify explicit ``scisci.networks.__all__`` exports."""
 
     def test_all_network_functions_exported(self) -> None:
-        expected = {
-            "project_bipartite",
-            "citation_network",
-            "coauthorship_network",
-            "cocitation_network",
-            "cociting_network",
-            "trajectory_network",
-            "extract_multiscale_backbone",
-            "schubert_glanzel_normalization",
-            "threshold_network",
-            "sparse_pagerank",
-            "sparse_eigenvector_centrality",
-            "connected_components",
-            "largest_connected_component",
-            "louvain_communities",
+        expected_fns = {
+            "bipartite_proj",
+            "citation_net",
+            "coauthor_net",
+            "cocitation_net",
+            "cociting_net",
+            "trajectory_net",
+            "backbone",
+            "centrality",
+            "components",
+            "communities",
             "structural_holes",
-            "clustering_coefficient",
-            "k_core_decomposition",
+            "clustering",
+            "k_core",
         }
-        self.assertTrue(expected.issubset(set(networks.__all__)))
-        for name in expected:
+        expected_meta = {
+            "ClusteringMeta",
+            "ComponentsMeta",
+            "ConvergenceMeta",
+            "KCoreMeta",
+            "LouvainMeta",
+        }
+        self.assertEqual(set(networks.__all__), expected_fns | expected_meta)
+        for name in expected_fns:
             self.assertTrue(callable(getattr(networks, name)), f"{name} is not callable")
 
 
 class TestNetworkBuildersE2E(unittest.TestCase):
-    """End-to-end tests for all 6 functions in ``scisci.networks.builders``."""
+    """End-to-end tests for all 6 builders in ``scisci.networks``."""
 
     def test_project_bipartite_and_coauthorship_network(self) -> None:
         pa = pl.DataFrame(
@@ -75,8 +76,8 @@ class TestNetworkBuildersE2E(unittest.TestCase):
         )
 
         # Static coauthorship (eager vs lazy parity)
-        co_e = networks.coauthorship_network(pa, upper_triangle=True)
-        co_l = networks.coauthorship_network(pa.lazy(), upper_triangle=True)
+        co_e = networks.coauthor_net(pa, upper_triangle=True)
+        co_l = networks.coauthor_net(pa.lazy(), upper_triangle=True)
         self.assertEqual(co_e.columns, ["source", "target", "weight"])
         self.assertEqual(co_e.to_dicts(), co_l.to_dicts())
         edges = {(r["source"], r["target"]): r["weight"] for r in co_e.to_dicts()}
@@ -87,7 +88,7 @@ class TestNetworkBuildersE2E(unittest.TestCase):
         self.assertNotIn(("A0", "A3"), edges)
 
         # Newman fractional weighting
-        co_newman = networks.coauthorship_network(
+        co_newman = networks.coauthor_net(
             pa.lazy(), weighting="newman_fractional", upper_triangle=True
         )
         edges_n = {(r["source"], r["target"]): r["weight"] for r in co_newman.to_dicts()}
@@ -95,25 +96,23 @@ class TestNetworkBuildersE2E(unittest.TestCase):
         self.assertAlmostEqual(edges_n[("A0", "A2")], 0.5)
 
         # Focus authors (auto-defaults to subset constraint!) & focus papers (bridge_subset)
-        co_sub = networks.coauthorship_network(
+        co_sub = networks.coauthor_net(
             pa.lazy(), focus_author_ids=["A0", "A1"], upper_triangle=True
         )
         self.assertEqual(co_sub.height, 1)
         self.assertEqual((co_sub["source"][0], co_sub["target"][0]), ("A0", "A1"))
 
-        co_p3 = networks.coauthorship_network(
-            pa.lazy(), focus_paper_ids=["P3"], upper_triangle=True
-        )
+        co_p3 = networks.coauthor_net(pa.lazy(), focus_paper_ids=["P3"], upper_triangle=True)
         self.assertEqual(co_p3.height, 1)
         self.assertEqual((co_p3["source"][0], co_p3["target"][0]), ("A2", "A3"))
 
         # Temporal coauthorship via separate papers table
-        co_t = networks.coauthorship_network(pa.lazy(), papers=papers.lazy(), upper_triangle=True)
+        co_t = networks.coauthor_net(pa.lazy(), papers=papers.lazy(), upper_triangle=True)
         self.assertEqual(co_t.columns, [Cols.YEAR, "source", "target", "weight"])
         self.assertEqual(sorted(co_t[Cols.YEAR].unique().to_list()), [2020, 2021])
         self.assertEqual(co_t.filter(pl.col(Cols.YEAR) == 2021).height, 2)
 
-        # Generic weighted project_bipartite with edge-aligned years & Int64 IDs
+        # Generic weighted bipartite_proj with edge-aligned years & Int64 IDs
         bip_i = pl.DataFrame(
             {
                 "u": pl.Series([1, 2, 3], dtype=pl.Int64),
@@ -122,7 +121,7 @@ class TestNetworkBuildersE2E(unittest.TestCase):
                 "yr": pl.Series([2022, 2022, 2022], dtype=pl.Int16),
             }
         )
-        proj = networks.project_bipartite(
+        proj = networks.bipartite_proj(
             bip_i.lazy(),
             row_col="u",
             col_col="v",
@@ -158,14 +157,14 @@ class TestNetworkBuildersE2E(unittest.TestCase):
             }
         )
 
-        # citation_network removing self-loops & author self-citations (P3->P1 shares A1)
-        cn_e = networks.citation_network(
+        # citation_net removing self-loops & author self-citations (P3->P1 shares A1)
+        cn_e = networks.citation_net(
             refs,
             paper_authors=pa,
             remove_self_loops=True,
             remove_author_self_citations=True,
         )
-        cn_l = networks.citation_network(
+        cn_l = networks.citation_net(
             refs.lazy(),
             paper_authors=pa.lazy(),
             remove_self_loops=True,
@@ -181,8 +180,8 @@ class TestNetworkBuildersE2E(unittest.TestCase):
         )
         self.assertEqual(pairs, {("P2", "P1"), ("P2", "P0"), ("P3", "P2"), ("P3", "P0")})
 
-        # Temporal citation_network with focus_constraint="citing"
-        cn_t = networks.citation_network(
+        # Temporal citation_net with focus_constraint="citing"
+        cn_t = networks.citation_net(
             refs.lazy(),
             papers=papers.lazy(),
             focus_paper_ids=["P3"],
@@ -191,25 +190,25 @@ class TestNetworkBuildersE2E(unittest.TestCase):
         self.assertEqual(cn_t.columns, [Cols.YEAR, Cols.CITING_PAPER_ID, Cols.CITED_PAPER_ID])
         self.assertEqual(cn_t[Cols.YEAR].unique().to_list(), [2021])
 
-        # cocitation_network: P1 and P0 are co-cited by BOTH P2 and P3 (weight 2.0)
-        cc_e = networks.cocitation_network(refs, upper_triangle=True)
-        cc_l = networks.cocitation_network(refs.lazy(), upper_triangle=True)
+        # cocitation_net: P1 and P0 are co-cited by BOTH P2 and P3 (weight 2.0)
+        cc_e = networks.cocitation_net(refs, upper_triangle=True)
+        cc_l = networks.cocitation_net(refs.lazy(), upper_triangle=True)
         self.assertEqual(cc_e.to_dicts(), cc_l.to_dicts())
         cc_map = {tuple(sorted((r["source"], r["target"]))): r["weight"] for r in cc_e.to_dicts()}
         self.assertAlmostEqual(cc_map[("P0", "P1")], 2.0)
 
-        cc_t = networks.cocitation_network(refs.lazy(), papers=papers.lazy(), upper_triangle=True)
+        cc_t = networks.cocitation_net(refs.lazy(), papers=papers.lazy(), upper_triangle=True)
         self.assertEqual(sorted(cc_t[Cols.YEAR].unique().to_list()), [2020, 2021])
 
-        # cociting_network (bibliographic coupling): P2 and P3 share {P0, P1, P2} (weight 3.0)
-        bc_e = networks.cociting_network(refs, upper_triangle=True)
-        bc_l = networks.cociting_network(refs.lazy(), upper_triangle=True)
+        # cociting_net (bibliographic coupling): P2 and P3 share {P0, P1, P2} (weight 3.0)
+        bc_e = networks.cociting_net(refs, upper_triangle=True)
+        bc_l = networks.cociting_net(refs.lazy(), upper_triangle=True)
         self.assertEqual(bc_e.to_dicts(), bc_l.to_dicts())
         self.assertEqual(bc_e.height, 1)
         self.assertEqual(tuple(sorted((bc_e["source"][0], bc_e["target"][0]))), ("P2", "P3"))
         self.assertAlmostEqual(bc_e["weight"][0], 3.0)
 
-        # Temporal cociting_network on Int64 IDs
+        # Temporal cociting_net on Int64 IDs
         refs_i = pl.DataFrame(
             {
                 Cols.CITING_PAPER_ID: pl.Series([10, 20, 20], dtype=pl.Int64),
@@ -217,7 +216,7 @@ class TestNetworkBuildersE2E(unittest.TestCase):
                 Cols.CITING_YEAR: pl.Series([2020, 2020, 2020], dtype=pl.Int16),
             }
         )
-        bc_i = networks.cociting_network(refs_i.lazy(), temporal=True, upper_triangle=True)
+        bc_i = networks.cociting_net(refs_i.lazy(), temporal=True, upper_triangle=True)
         self.assertEqual(bc_i["source"].dtype, pl.Int64)
         self.assertEqual(
             bc_i.to_dicts(),
@@ -249,9 +248,9 @@ class TestNetworkBuildersE2E(unittest.TestCase):
         )
 
         # LazyFrame preserves laziness; DataFrame returns DataFrame
-        traj_lf = networks.trajectory_network(events.lazy())
+        traj_lf = networks.trajectory_net(events.lazy())
         self.assertIsInstance(traj_lf, pl.LazyFrame)
-        traj_e = networks.trajectory_network(events)
+        traj_e = networks.trajectory_net(events)
         self.assertIsInstance(traj_e, pl.DataFrame)
         self.assertEqual(traj_lf.collect(engine="streaming").to_dicts(), traj_e.to_dicts())
         self.assertEqual(
@@ -286,7 +285,7 @@ class TestNetworkBuildersE2E(unittest.TestCase):
         )
 
         # Aggregated weighted edge list plugs directly into Rust analyzers
-        agg_lf = networks.trajectory_network(events.lazy(), aggregate=True)
+        agg_lf = networks.trajectory_net(events.lazy(), aggregate=True)
         self.assertIsInstance(agg_lf, pl.LazyFrame)
         agg_df = agg_lf.collect(engine="streaming")
         self.assertEqual(
@@ -296,12 +295,12 @@ class TestNetworkBuildersE2E(unittest.TestCase):
                 {"source": "Stanford", "target": "MIT", "weight": 1.0},
             ],
         )
-        pr = networks.sparse_pagerank(agg_lf)
+        pr = networks.centrality(agg_lf, method="pagerank")
         self.assertEqual(pr.height, 2)
         self.assertAlmostEqual(float(pr["score"].sum()), 1.0, places=9)
 
         # Temporal aggregated transitions
-        agg_t = networks.trajectory_network(events, aggregate=True, temporal=True)
+        agg_t = networks.trajectory_net(events, aggregate=True, temporal=True)
         self.assertEqual(
             agg_t.to_dicts(),
             [
@@ -319,12 +318,12 @@ class TestNetworkBuildersE2E(unittest.TestCase):
                 Cols.AFFILIATION_ID: pl.Series([], dtype=pl.String),
             }
         )
-        self.assertEqual(networks.trajectory_network(empty).height, 0)
-        self.assertEqual(networks.trajectory_network(empty, aggregate=True).height, 0)
+        self.assertEqual(networks.trajectory_net(empty).height, 0)
+        self.assertEqual(networks.trajectory_net(empty, aggregate=True).height, 0)
 
 
 class TestNetworkAnalysisE2E(unittest.TestCase):
-    """End-to-end tests for all 11 functions in ``scisci.networks.analysis``."""
+    """End-to-end tests for all 7 analyzers in ``scisci.networks``."""
 
     def test_backbone_schubert_glanzel_and_threshold(self) -> None:
         edges = pl.DataFrame(
@@ -335,13 +334,13 @@ class TestNetworkAnalysisE2E(unittest.TestCase):
             }
         )
 
-        bb_e = networks.extract_multiscale_backbone(edges, alpha=0.05, undirected=False)
-        bb_l = networks.extract_multiscale_backbone(edges.lazy(), alpha=0.05, undirected=False)
+        bb_e = networks.backbone(edges, method="disparity", alpha=0.05, undirected=False)
+        bb_l = networks.backbone(edges.lazy(), method="disparity", alpha=0.05, undirected=False)
         self.assertEqual(bb_e.to_dicts(), bb_l.to_dicts())
         self.assertEqual(bb_e.to_dicts(), [{"source": "N0", "target": "N1", "weight": 90.0}])
 
-        bb_u = networks.extract_multiscale_backbone(
-            edges.lazy(), alpha=0.05, undirected=True, keep_degree1=True
+        bb_u = networks.backbone(
+            edges.lazy(), method="disparity", alpha=0.05, undirected=True, keep_degree1=True
         )
         self.assertEqual(bb_u.height, 4)
 
@@ -353,8 +352,8 @@ class TestNetworkAnalysisE2E(unittest.TestCase):
                 "w": [4.0, 2.0, 1.0, 3.0],
             }
         )
-        sg = networks.schubert_glanzel_normalization(
-            sg_in.lazy(), source_col="u", target_col="v", weight_col="w"
+        sg = networks.backbone(
+            sg_in.lazy(), method="schubert_glanzel", source_col="u", target_col="v", weight_col="w"
         )
         self.assertEqual(sg.columns, ["u", "v", "w"])
         self.assertEqual(sg["u"].dtype, pl.Int64)
@@ -362,20 +361,22 @@ class TestNetworkAnalysisE2E(unittest.TestCase):
         self.assertAlmostEqual(sg_map[(0, 0)], 8.0 / 15.0, places=12)
         self.assertAlmostEqual(sg_map[(1, 1)], 9.0 / 10.0, places=12)
 
-        # threshold_network
-        th_strict = networks.threshold_network(edges.lazy(), threshold=5.0, inclusive=False)
-        th_inc = networks.threshold_network(edges, threshold=5.0, inclusive=True)
+        # threshold
+        th_strict = networks.backbone(
+            edges.lazy(), method="threshold", threshold=5.0, inclusive=False
+        )
+        th_inc = networks.backbone(edges, method="threshold", threshold=5.0, inclusive=True)
         self.assertEqual(th_strict.height, 4)
         self.assertEqual(th_inc.height, 8)
 
     def test_pagerank_eigenvector_components_lcc_and_louvain(self) -> None:
         # Directed dangling chain A -> B -> C (using citing/cited fallback!)
-        chain = pl.DataFrame(
-            {Cols.CITING_PAPER_ID: ["A", "B"], Cols.CITED_PAPER_ID: ["B", "C"]}
+        chain = pl.DataFrame({Cols.CITING_PAPER_ID: ["A", "B"], Cols.CITED_PAPER_ID: ["B", "C"]})
+        pr_df = networks.centrality(
+            chain.lazy(), method="pagerank", alpha=0.85, max_iter=200, tol=1e-12
         )
-        pr_df = networks.sparse_pagerank(chain.lazy(), alpha=0.85, max_iter=200, tol=1e-12)
-        pr_df2, pr_meta = networks.sparse_pagerank(
-            chain, alpha=0.85, max_iter=200, tol=1e-12, return_meta=True
+        pr_df2, pr_meta = networks.centrality(
+            chain, method="pagerank", alpha=0.85, max_iter=200, tol=1e-12, return_meta=True
         )
         self.assertIsInstance(pr_df, pl.DataFrame)
         self.assertTrue(pr_meta["converged"])
@@ -387,8 +388,9 @@ class TestNetworkAnalysisE2E(unittest.TestCase):
         self.assertAlmostEqual(scores["C"], (1.0 + a + a * a) / denom, places=9)
 
         # Personalized PageRank via Mapping
-        pr_pers = networks.sparse_pagerank(
+        pr_pers = networks.centrality(
             pl.DataFrame({"source": ["A", "B"], "target": ["B", "A"], "weight": [2.0, 1.0]}).lazy(),
+            method="pagerank",
             personalization={"A": 0.7, "B": 0.2, "C": 0.1},
             dangling={"A": 1.0, "B": 0.0, "C": 0.0},
             max_iter=300,
@@ -396,7 +398,7 @@ class TestNetworkAnalysisE2E(unittest.TestCase):
         )
         self.assertAlmostEqual(float(pr_pers["score"].sum()), 1.0, places=9)
 
-        # sparse_eigenvector_centrality on Int64 IDs with isolated node 3
+        # eigenvector centrality on Int64 IDs with isolated node 3
         tri = pl.DataFrame(
             {
                 "source": pl.Series([0, 1, 1, 2, 2, 0], dtype=pl.Int64),
@@ -404,8 +406,8 @@ class TestNetworkAnalysisE2E(unittest.TestCase):
                 "weight": [1.0] * 6,
             }
         )
-        ev_df, ev_meta = networks.sparse_eigenvector_centrality(
-            tri.lazy(), nodes=[0, 1, 2, 3], tol=1e-10, return_meta=True
+        ev_df, ev_meta = networks.centrality(
+            tri.lazy(), method="eigenvector", nodes=[0, 1, 2, 3], tol=1e-10, return_meta=True
         )
         self.assertTrue(ev_meta["converged"])
         self.assertEqual(ev_df["node_id"].dtype, pl.Int64)
@@ -413,33 +415,35 @@ class TestNetworkAnalysisE2E(unittest.TestCase):
         self.assertAlmostEqual(ev_map[0], ev_map[1], places=8)
         self.assertAlmostEqual(ev_map[3], 0.0, places=8)
 
-        # connected_components & largest_connected_component (nodes + return_edges)
-        cyc = pl.DataFrame(
-            {"source": ["N0", "N1", "N2", "N2"], "target": ["N1", "N2", "N0", "N3"]}
-        )
-        cc_w, cc_w_meta = networks.connected_components(
+        # components & largest_only (nodes + return_edges)
+        cyc = pl.DataFrame({"source": ["N0", "N1", "N2", "N2"], "target": ["N1", "N2", "N0", "N3"]})
+        cc_w, cc_w_meta = networks.components(
             cyc.lazy(), nodes=["N0", "N1", "N2", "N3", "N4"], mode="weak", return_meta=True
         )
         self.assertEqual(cc_w_meta["num_components"], 2)
         self.assertEqual(cc_w.height, 5)
 
-        cc_s, cc_s_meta = networks.connected_components(
+        cc_s, cc_s_meta = networks.components(
             cyc, nodes=["N0", "N1", "N2", "N3", "N4"], mode="strong", return_meta=True
         )
         self.assertEqual(cc_s_meta["num_components"], 3)
         self.assertEqual(cc_s.height, 5)
 
-        lcc_nodes = networks.largest_connected_component(
-            cyc.lazy(), nodes=["N0", "N1", "N2", "N3", "N4"], mode="strong"
+        lcc_nodes = networks.components(
+            cyc.lazy(), nodes=["N0", "N1", "N2", "N3", "N4"], mode="strong", largest_only=True
         )
         self.assertEqual(sorted(lcc_nodes["node_id"].to_list()), ["N0", "N1", "N2"])
 
-        lcc_edges = networks.largest_connected_component(
-            cyc.lazy(), nodes=["N0", "N1", "N2", "N3", "N4"], mode="strong", return_edges=True
+        lcc_edges = networks.components(
+            cyc.lazy(),
+            nodes=["N0", "N1", "N2", "N3", "N4"],
+            mode="strong",
+            largest_only=True,
+            return_edges=True,
         )
         self.assertEqual(lcc_edges.height, 3)
 
-        # louvain_communities on two K_4 cliques linked by one weak bridge
+        # communities on two K_4 cliques linked by one weak bridge
         l_src: list[str] = []
         l_dst: list[str] = []
         l_w: list[float] = []
@@ -455,8 +459,8 @@ class TestNetworkAnalysisE2E(unittest.TestCase):
         l_w.extend([0.5, 0.5])
         l_edges = pl.DataFrame({"source": l_src, "target": l_dst, "weight": l_w})
 
-        lv_df = networks.louvain_communities(l_edges.lazy(), seed=42)
-        lv_df2, lv_meta = networks.louvain_communities(l_edges, seed=42, return_meta=True)
+        lv_df = networks.communities(l_edges.lazy(), seed=42)
+        lv_df2, lv_meta = networks.communities(l_edges, seed=42, return_meta=True)
         self.assertEqual(lv_df.to_dicts(), lv_df2.to_dicts())
         self.assertEqual(lv_meta["num_communities"], 2)
         self.assertGreater(lv_meta["modularity"], 0.4)
@@ -491,8 +495,8 @@ class TestNetworkAnalysisE2E(unittest.TestCase):
         ush_rows = {r["node_id"]: r for r in ush.to_dicts()}
         self.assertAlmostEqual(ush_rows[0]["effective_size"], 1.0, places=12)
 
-        # clustering_coefficient
-        cl_df, cl_meta = networks.clustering_coefficient(
+        # clustering
+        cl_df, cl_meta = networks.clustering(
             tri.lazy(), nodes=nodes, zero_if_lt2=False, return_meta=True
         )
         _assert_no_nans(cl_df)
@@ -502,14 +506,14 @@ class TestNetworkAnalysisE2E(unittest.TestCase):
         self.assertIsNone(cl_rows["N3"]["local_clustering"])
         self.assertAlmostEqual(cl_meta["global_transitivity"], 1.0, places=12)
 
-        # k_core_decomposition on Int64 IDs
+        # k_core on Int64 IDs
         kc_edges = pl.DataFrame(
             {
                 "source": pl.Series([0, 0, 0, 1, 1, 2, 0], dtype=pl.Int64),
                 "target": pl.Series([1, 2, 3, 2, 3, 3, 4], dtype=pl.Int64),
             }
         )
-        kc_df, kc_meta = networks.k_core_decomposition(
+        kc_df, kc_meta = networks.k_core(
             kc_edges.lazy(), nodes=[0, 1, 2, 3, 4, 5], return_meta=True
         )
         self.assertEqual(kc_meta["max_core"], 3)

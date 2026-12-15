@@ -1,16 +1,10 @@
-"""Canonical table names, column constants, schemas, and column mapping contracts for `scisci`.
-
-Tables can be passed as Polars ``LazyFrame``/``DataFrame``, Apache Arrow tables/datasets,
-or Parquet/IPC/CSV/TSV/NDJSON files and mapped lazily into this schema via
-:class:`ColumnMapping`.
-"""
+"""Default column name constants and table validation helpers for ``scisci``."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
 
 import polars as pl
 
@@ -38,7 +32,7 @@ class TableName(StrEnum):
 
 
 class Cols:
-    """Canonical column name constants shared across schemas, filters, datasets, metrics, and networks."""
+    """Default column name constants shared across ``scisci`` modules."""
 
     # Paper core columns
     PAPER_ID = "paper_id"
@@ -151,7 +145,7 @@ def _dtype_compatible(
     if expected == pl.String and actual in (pl.String, pl.Categorical):
         return True
     if isinstance(expected, pl.List) and isinstance(actual, (pl.List, pl.Array)):
-        if expected.inner is not None and actual.inner is not None:
+        if isinstance(expected.inner, pl.DataType) and isinstance(actual.inner, pl.DataType):
             return _dtype_compatible(expected.inner, actual.inner)
         return True
     return False
@@ -425,69 +419,9 @@ def validate_table(
     get_table_schema(table).assert_valid(frame, strict_types=strict_types)
 
 
-@dataclass(frozen=True, slots=True)
-class ColumnMapping:
-    """Declarative lazy column rename, type cast, and default mapping for any tabular input.
-
-    Maps arbitrary source column names (e.g., ``paperid``/``doctype``, ``publication_year``,
-    or custom headers) into canonical ``scisci`` column names without materializing data.
-    """
-
-    rename: Mapping[str, str] = field(default_factory=dict)
-    casts: Mapping[str, pl.DataType] = field(default_factory=dict)
-    defaults: Mapping[str, Any] = field(default_factory=dict)
-
-    def resolve_column(self, canonical_name: str) -> str:
-        """Return the raw source column name corresponding to ``canonical_name``, if mapped."""
-        for raw, canonical in self.rename.items():
-            if canonical == canonical_name:
-                return raw
-        return canonical_name
-
-    def invert(self) -> dict[str, str]:
-        """Return a mapping from canonical column names back to raw source column names."""
-        return {canonical: raw for raw, canonical in self.rename.items()}
-
-    def apply(self, lf: pl.LazyFrame, *, strict: bool = False) -> pl.LazyFrame:
-        """Apply renames, casts, and missing-column defaults lazily to ``lf``."""
-        schema = lf.collect_schema()
-        existing = set(schema.names())
-
-        active_renames: dict[str, str] = {}
-        for raw, canonical in self.rename.items():
-            if raw in existing:
-                if raw != canonical:
-                    active_renames[raw] = canonical
-            elif strict:
-                raise SchemaValidationError(f"mapped source column '{raw}' not found in LazyFrame")
-
-        result = lf.rename(active_renames) if active_renames else lf
-        renamed_names = set(result.collect_schema().names())
-
-        cast_exprs: list[pl.Expr] = []
-        for col, dtype in self.casts.items():
-            if col in renamed_names:
-                cast_exprs.append(pl.col(col).cast(dtype, strict=strict))
-            elif strict and col not in self.defaults:
-                raise SchemaValidationError(f"cast target column '{col}' not found in LazyFrame")
-
-        for col, default_val in self.defaults.items():
-            if col not in renamed_names:
-                expr = pl.lit(default_val)
-                if col in self.casts:
-                    expr = expr.cast(self.casts[col], strict=strict)
-                cast_exprs.append(expr.alias(col))
-
-        if cast_exprs:
-            result = result.with_columns(cast_exprs)
-
-        return result
-
-
 __all__ = [
     "CANONICAL_SCHEMAS",
     "Cols",
-    "ColumnMapping",
     "SchemaValidationError",
     "TableName",
     "TableSchema",

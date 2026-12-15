@@ -6,14 +6,14 @@ Contributor notes on repository layout and data flow.
 
 ```text
 python/scisci/
-  paper.py         paper impact, disruption, and citation trajectory API
-  novelty.py       novelty, interdisciplinarity, and reference distance API
-  author.py        author impact, career dynamics, and pivot API
-  team.py          team, credit, journal, and group impact API
-  networks/        network builders (builders.py), analyzers (analysis.py), and concise API (api.py)
-  metrics/         underlying Science of Science indicator implementations
-  io/tabular.py    tabular file scanning and writing
+  paper.py         paper impact, disruption, and citation trajectory functions
+  novelty.py       novelty, interdisciplinarity, and reference distance functions
+  author.py        author impact, career dynamics, and pivot functions
+  team.py          team, credit, journal, and group impact functions
+  networks/        network builders (builders.py) and graph analyzers (analysis.py)
+  io/              tabular file scanning and writing (tabular.py)
   _bridge.py       Polars and Arrow conversion helpers
+  _polars.py       shared Polars expression helpers
   schema.py        default column names and schema checks
 crates/
   scisci-core/     Rust graph and metric kernels
