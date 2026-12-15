@@ -142,6 +142,8 @@ Use column arguments such as `paper_col`, `year_col`, `author_col`, `citing_col`
 
 - [Metrics reference](https://github.com/xiyanzhou/scisci/blob/main/docs/metrics.md): definitions, formulas, parameters, and output columns for all indicators.
 - [Networks reference](https://github.com/xiyanzhou/scisci/blob/main/docs/networks.md): building citation, co-authorship, co-citation, and trajectory graphs and measuring their structure.
+- [llms.txt](https://raw.githubusercontent.com/xiyanzhou/scisci/main/llms.txt): concise index and API signature map for LLMs and coding agents.
+- [llms-full.txt](https://raw.githubusercontent.com/xiyanzhou/scisci/main/llms-full.txt): complete single-file Markdown reference for LLMs.
 
 ## Acknowledgments
 

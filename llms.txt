@@ -1,0 +1,77 @@
+# scisci
+
+> Science of Science metrics and sparse network analysis in Python backed by Rust and Polars. Install with `pip install scisci`. Every function accepts CSV, TSV, Parquet, Arrow IPC/Feather, NDJSON/JSONL (including globs, directories, and `.gz` text files), Polars `DataFrame`/`LazyFrame`, PyArrow `Table`/`Dataset`, or `pandas.DataFrame` inputs with explicit `*_col` / `ColSpec` column names, returns `pandas.DataFrame` when given pandas inputs, and optionally writes results directly to disk via `output=`.
+
+## Documentation
+
+- [README](https://raw.githubusercontent.com/xiyanzhou/scisci/main/README.md): installation, quickstart, and catalog of all 38 functions with original paper DOIs.
+- [Metrics Reference](https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/metrics.md): equations, parameters, output columns, and examples for `scisci.paper`, `scisci.novelty`, `scisci.author`, and `scisci.team`.
+- [Networks Reference](https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/networks.md): network builders, disparity backbone, centrality, Louvain communities, k-core, clustering, and structural holes.
+- [Full LLM Reference](https://raw.githubusercontent.com/xiyanzhou/scisci/main/llms-full.txt): self-contained Markdown combining exact function signatures with the full metrics and networks documentation.
+
+## Optional
+
+- [Architecture](https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/architecture.md): repository layout, Rust core crates, and Python module structure.
+
+## API Quick Reference
+
+All 38 functions are available as `scisci.<fn>` or `scisci.<namespace>.<fn>`. Full type annotations and output schemas are in `llms-full.txt`.
+
+### scisci.paper
+
+- `disruption(paper_refs, papers=None, *, mode='citation', paper_embeddings=None, focus_paper_ids=None, cite_window=None, ref_window=None, zero_if_uncited=False, threshold_l=1, nk_threshold=1, citing_col='citing_paper_id', cited_col='cited_paper_id', paper_col='paper_id', year_col='year', embedding_col='embedding', output=None)`
+- `citation_impact(papers, *, paper_fields=None, percentiles=(0.01, 0.05, 0.1), hit_method='inclusive', percentile_method='hazen', rank_tie_method='average', rank_ascending=True, rank_normalized=False, multi_field='per_field', require_positive=None, citation_col='citation_count', paper_col='paper_id', year_col='year', field_col='field_id', group_cols=None, output=None)`
+- `rcr(papers, paper_refs=None, paper_jcr=None, *, fcr=None, acr=None, eval_year=None, min_age_years=1, weighting='unique', max_citing_year=None, fallback_own_jcr=False, include_focal_paper=False, benchmark_paper_ids=None, benchmark_col=None, regression='binned_median_ols', num_bins=20, calibrate_median=True, paper_col='paper_id', citation_col='citation_count', year_col='year', citing_col='citing_paper_id', cited_col='cited_paper_id', jcr_col='jcr', acr_col='acr', fcr_col='fcr', output=None)`
+- `depth_breadth(paper_refs, papers=None, *, focus_paper_ids=None, cite_window=None, ref_window=None, citing_col='citing_paper_id', cited_col='cited_paper_id', paper_col='paper_id', year_col='year', output=None)`
+- `netnormcite(paper_refs, papers, *, focus_paper_ids=None, horizon_years=5, citing_col='citing_paper_id', cited_col='cited_paper_id', paper_col='paper_id', year_col='year', output=None)`
+- `sleeping_beauty(papers, paper_refs, *, null_if_uncited=True, paper_col='paper_id', year_col='year', citing_col='citing_paper_id', cited_col='cited_paper_id', citing_year_col='citing_year', output=None)`
+- `wsb_impact(papers, paper_refs, *, m=30.0, min_citations=10, min_time_points=3, time_offset=0.5, max_iter=200, ftol=1e-10, xtol=1e-10, max_lambda=20.0, min_sigma=0.001, max_sigma=20.0, paper_col='paper_id', year_col='year', citing_col='citing_paper_id', cited_col='cited_paper_id', citing_year_col='citing_year', output=None)`
+- `ref_age(paper_refs, papers=None, *, price_window=5, drop_negative_ages=True, negative_policy=None, ddof=1, include_all_papers=False, include_hotspot=False, citing_col='citing_paper_id', cited_col='cited_paper_id', citing_year_col='citing_year', cited_year_col='cited_year', paper_col='paper_id', year_col='year', output=None)`
+
+### scisci.novelty
+
+- `novelty(paper_refs, papers=None, paper_items=None, *, method='uzzi', paper_embeddings=None, focus_paper_ids=None, n_samples=10, seed=42, ddof=None, baseline='endpoint', include_self_pairs=False, cos_window=3, require_known_items=True, min_prior_years=1, mean_only=False, max_refs=None, citing_col='citing_paper_id', cited_col='cited_paper_id', citing_year_col='citing_year', cited_year_col='cited_year', cited_source_col='cited_source_id', cited_item_col=None, paper_col='paper_id', year_col='year', item_col='source_id', embedding_col='embedding', output=None)`
+- `interdisciplinarity(paper_fields, paper_refs, *, method='rao_stirling', direction='references', fractional_fields=True, norm_mode='none', metric='cosine', log_base=2.718281828459045, finite_correction=False, normalized_shannon=False, cross_field_mode='fractional', focus_paper_ids=None, papers=None, temporal=False, field_distances=None, cite_window=None, paper_col='paper_id', field_col='field_id', citing_col='citing_paper_id', cited_col='cited_paper_id', citing_year_col='citing_year', cited_year_col='cited_year', year_col='year', dist_i_col='i_field_id', dist_j_col='j_field_id', dist_col='distance', output=None)`
+- `field_flows(paper_fields, paper_refs, papers=None, *, mode='share', direction='references', fractional_fields=True, norm_mode=None, baseline_year=None, temporal=False, metric='cosine', paper_col='paper_id', field_col='field_id', citing_col='citing_paper_id', cited_col='cited_paper_id', year_col='year', output=None)`
+- `ref_distance(paper_refs, paper_embeddings, *, focus_paper_ids=None, citing_col='citing_paper_id', cited_col='cited_paper_id', paper_col='paper_id', embedding_col='embedding', output=None)`
+
+### scisci.author
+
+- `author_impact(paper_authors, papers=None, *, metrics=('h', 'g', 'c', 'p', 'q'), baseline=None, mu_p=None, author_col='author_id', paper_col='paper_id', citation_col='citation_count', output=None)`
+- `author_profile(paper_authors, papers=None, *, paper_fields=None, yearly=False, fill_missing_years=False, inclusive=True, fractional_field_counts=False, author_col='author_id', paper_col='paper_id', year_col='year', field_col='field_id', output=None)`
+- `career_hits(paper_authors, papers, *, detail='summary', impact_col='citation_count', hit_col=None, n_norm_mode='sinatra', tie_break='first', min_papers=1, require_positive_max=True, ddof=1, paper_col='paper_id', author_col='author_id', year_col='year', date_col=None, output=None)`
+- `hotstreak(paper_authors, papers=None, *, max_k=1, l1_lambda=1.0, log_offset=1.0, hot_only=False, penalty_mode='full', allow_start_at_zero=True, min_window=5, window_fraction=0.1, grid_points=33, author_col='author_id', paper_col='paper_id', year_col='year', citation_col='citation_count', output=None)`
+- `career_pivot(paper_authors, papers, paper_items=None, *, method='discrete', paper_embeddings=None, metric='cosine', previous_k=None, year_window=None, strict_prior_year=None, use_idf=False, idf_smooth=True, item_weights=None, author_col='author_id', paper_col='paper_id', year_col='year', item_paper_col=None, item_col=None, weight_col='weight', embedding_col='embedding', output=None)`
+- `career_topics(paper_authors, paper_refs, papers=None, *, focus_author_ids=None, min_shared_refs=1, drop_unreferenced_papers=True, resolution=1.0, seed=None, null_shuffles=0, author_col='author_id', paper_col='paper_id', citing_col='citing_paper_id', cited_col='cited_paper_id', year_col='year', output=None)`
+
+### scisci.team
+
+- `team_freshness(paper_authors, papers, *, focus_paper_ids=None, strict_prior_year=True, max_team_size=None, paper_col='paper_id', author_col='author_id', year_col='year', output=None)`
+- `team_age(paper_authors, papers, *, rookie_max_age=5, ddof=1, paper_col='paper_id', author_col='author_id', year_col='year', position_col='author_position', output=None)`
+- `chaperone(paper_authors, papers, *, paper_sources=None, level='author', senior_position='last', include_solo=True, strict_prior_year=True, n_shuffles=100, seed=42, eval_start_year=None, paper_col='paper_id', author_col='author_id', year_col='year', source_col='source_id', position_col='author_position', corresponding_col='is_corresponding', output=None)`
+- `team_geo(paper_table, affiliations=None, *, mode='dispersion', remote_threshold_km=10.0, remote_mode='max', earth_radius_km=6371.0088, paper_col='paper_id', affiliation_col='affiliation_id', latitude_col='latitude', longitude_col='longitude', country_col='country_code', output=None)`
+- `credit(paper_refs, paper_authors, focus_paper_ids=None, *, method='share', temporal=False, papers=None, normed=True, alpha=0.9, max_iter=100, tol=1e-10, exclude_self_citations=False, return_meta=False, citing_col='citing_paper_id', cited_col='cited_paper_id', paper_col='paper_id', author_col='author_id', year_col='year', team_size_col='team_size', output=None)`
+- `journal_metrics(papers, paper_refs=None, *, paper_sources=None, yearly=False, window=2, include_publication_year=False, citable_doc_types=None, eval_years=None, source_col='source_id', paper_col='paper_id', year_col='year', citation_col='citation_count', doc_type_col='doc_type', citing_col='citing_paper_id', cited_col='cited_paper_id', citing_year_col='citing_year', cited_year_col='cited_year', output=None)`
+- `group_impact(papers_with_metrics, entity_table, *, group_col='author_id', paper_col='paper_id', fractional_credit=False, normalized_col='normalized_citations', percentile_col='citation_percentile', hit_cols=None, output=None)`
+
+### scisci.networks
+
+- `citation_net(paper_refs, *, papers=None, paper_authors=None, focus_paper_ids=None, focus_constraint=None, remove_self_loops=True, remove_author_self_citations=False, temporal=None, citing_col='citing_paper_id', cited_col='cited_paper_id', paper_col='paper_id', author_col='author_id', year_col='year', citing_year_col='citing_year', output=None)`
+- `coauthor_net(paper_authors, *, papers=None, focus_author_ids=None, focus_paper_ids=None, focus_constraint=None, weighting='count', remove_diagonal=True, max_bridge_degree=None, temporal=None, upper_triangle=False, author_col='author_id', paper_col='paper_id', year_col='year', weight_col=None, output=None)`
+- `cocitation_net(paper_refs, *, papers=None, focus_paper_ids=None, focus_constraint=None, weighting='count', remove_diagonal=True, max_bridge_degree=None, temporal=None, upper_triangle=False, citing_col='citing_paper_id', cited_col='cited_paper_id', paper_col='paper_id', year_col='year', citing_year_col='citing_year', output=None)`
+- `cociting_net(paper_refs, *, papers=None, focus_paper_ids=None, focus_constraint=None, weighting='count', remove_diagonal=True, max_bridge_degree=None, temporal=None, upper_triangle=False, citing_col='citing_paper_id', cited_col='cited_paper_id', paper_col='paper_id', year_col='year', citing_year_col='citing_year', output=None)`
+- `bipartite_proj(edges, *, row_col, col_col, mode='rows', weight_col=None, focus_ids=None, focus_constraint=None, weighting='count', remove_diagonal=True, max_bridge_degree=None, years=None, year_id_col=None, year_col=None, temporal_by='col', upper_triangle=False, output=None)`
+- `trajectory_net(events, *, entity_col='author_id', time_col='year', state_col='affiliation_id', collapse_consecutive=True, aggregate=False, temporal=False, allow_self_transitions=False, output=None)`
+- `backbone(edges, *, method='disparity', alpha=0.05, undirected=False, keep_degree1=False, threshold=None, inclusive=False, source_col='source', target_col='target', weight_col='weight', output=None)`
+- `centrality(edges, *, method='pagerank', alpha=0.85, max_iter=100, tol=1e-06, tol_scaled_by_n=False, shift=True, nodes=None, personalization=None, initialization=None, dangling=None, return_meta=False, source_col='source', target_col='target', weight_col='weight', node_col='node_id', output=None)`
+- `communities(edges, *, resolution=1.0, min_gain=1e-07, max_iter_per_level=100, max_levels=50, seed=None, nodes=None, return_meta=False, source_col='source', target_col='target', weight_col='weight', node_col='node_id', output=None)`
+- `k_core(edges, *, nodes=None, return_meta=False, source_col='source', target_col='target', node_col='node_id', output=None)`
+- `components(edges, *, mode='weak', largest_only=False, return_edges=False, nodes=None, return_meta=False, source_col='source', target_col='target', weight_col='weight', node_col='node_id', output=None)`
+- `clustering(edges, *, zero_if_lt2=True, nodes=None, return_meta=False, source_col='source', target_col='target', node_col='node_id', output=None)`
+- `structural_holes(edges, *, nodes=None, source_col='source', target_col='target', weight_col='weight', node_col='node_id', output=None)`
+
+### scisci.io
+
+- `scan_table(source)`
+- `read_table(source, *, columns=None)`
+- `write_table(frame, output)`
