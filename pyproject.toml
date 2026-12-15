@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "scisci"
 version = "1.0.0"
-description = "High-performance Science of Science and informetrics in Python."
+description = "High-performance Science of Science in Python."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

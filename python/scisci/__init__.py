@@ -1,4 +1,4 @@
-"""``scisci``: High-performance Science of Science and informetrics in Python.
+"""``scisci``: High-performance Science of Science in Python.
 
 Computes publication, novelty, author, team, venue, credit, and network metrics directly
 on tabular files (Parquet, CSV, TSV, Arrow IPC/Feather, NDJSON/JSONL, globs, directories)
