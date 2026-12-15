@@ -1,4 +1,6 @@
-<p align="center"><img src="https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/assets/scisci-banner.png?v=3" alt="scisci: Science of Science metrics and networks" width="960"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/assets/scisci-logo.png" alt="scisci" width="960"></p>
+
+<h3 align="center">scisci: High-Performance Science of Science, Informetrics, and Network Analysis in Python</h3>
 
 <p align="center">
   <a href="https://pypi.org/project/scisci/"><img src="https://img.shields.io/pypi/v/scisci.svg" alt="PyPI version"></a>
@@ -12,7 +14,7 @@
   <a href="https://github.com/xiyanzhou/scisci/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT"></a>
 </p>
 
-`scisci` is a high-performance Python package for Science of Science, informetrics, and bibliometric network analysis. Compute paper, novelty, author, team, and network indicators directly from tabular files or DataFrames using your own column names.
+Compute paper, novelty, author, team, and bibliometric network indicators directly from tabular files or DataFrames using your own column names.
 
 ## Installation
 
@@ -142,12 +144,11 @@ scores = scisci.centrality("out/coauthor_edges.parquet", method="pagerank")
 - **Columns:** Match your own column names with `*_col` arguments (e.g., `paper_col`, `year_col`).
 - **Outputs:** Pass a file path to `output` to save the result to disk while still returning the DataFrame.
 
-See the [metrics reference](https://github.com/xiyanzhou/scisci/blob/main/docs/metrics.md) for all supported formats and column options.
+See the [API reference](https://github.com/xiyanzhou/scisci/blob/main/docs/reference.md#inputs-columns-and-outputs) for all supported formats and column options.
 
 ## Documentation
 
-- [Metrics reference](https://github.com/xiyanzhou/scisci/blob/main/docs/metrics.md): definitions, formulas, parameters, and output columns for all indicators.
-- [Networks reference](https://github.com/xiyanzhou/scisci/blob/main/docs/networks.md): building citation, co-authorship, co-citation, and trajectory graphs and measuring their structure.
+- [API reference](https://github.com/xiyanzhou/scisci/blob/main/docs/reference.md): definitions, signatures, parameters, and output columns for all metrics and network functions.
 - [llms.txt](https://raw.githubusercontent.com/xiyanzhou/scisci/main/llms.txt): concise index and API signature map for LLMs and coding agents.
 - [llms-full.txt](https://raw.githubusercontent.com/xiyanzhou/scisci/main/llms-full.txt): complete single-file Markdown reference for LLMs.
 

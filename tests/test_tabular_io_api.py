@@ -792,7 +792,7 @@ def test_disruption_without_year_column(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------------------
-# v0.3.0 ergonomic API: pandas round-trip, multi-table ColSpec
+# Ergonomic API: pandas round-trip, multi-table ColSpec
 # --------------------------------------------------------------------------------------
 
 

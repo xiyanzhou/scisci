@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "scisci"
-version = "0.3.1"
+version = "0.3.2"
 description = "A high-performance Python package for Science of Science, informetrics, and network analysis."
 readme = "README.md"
 license = "MIT"
@@ -41,7 +41,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/xiyanzhou/scisci"
-Documentation = "https://github.com/xiyanzhou/scisci/blob/main/docs/metrics.md"
+Documentation = "https://github.com/xiyanzhou/scisci/blob/main/docs/reference.md"
 Repository = "https://github.com/xiyanzhou/scisci"
 Issues = "https://github.com/xiyanzhou/scisci/issues"
 "LLM Context" = "https://raw.githubusercontent.com/xiyanzhou/scisci/main/llms.txt"

@@ -1,8 +1,8 @@
 """Network constructors for citation, co-authorship, co-citation, co-citing, and trajectory graphs.
 
 Every table argument accepts a file path (``.parquet``, ``.csv``, ``.tsv``, ``.ipc``,
-``.ndjson``, globs, ``Path``), a Polars ``DataFrame``/``LazyFrame``, or a PyArrow table,
-together with explicit ``*_col`` column names. Rust-backed bipartite projections and
+``.ndjson``, globs, ``Path``), a Polars ``DataFrame``/``LazyFrame``, a ``pandas.DataFrame``,
+or a PyArrow table, together with explicit ``*_col`` column names. Rust-backed bipartite projections and
 directed citation subgraphs stream only the needed columns and dispatch over Arrow to
 ``scisci._core``. ``trajectory_net`` is implemented in pure lazy/streaming Polars.
 Pass ``output="edges.parquet"`` (or ``.csv``/``.tsv``/``.ipc``/``.ndjson``) to also write

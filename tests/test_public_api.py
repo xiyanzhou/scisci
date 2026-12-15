@@ -1,4 +1,4 @@
-"""End-to-end tests for the concise v0.2.0 API (38 functions across 5 namespaces)."""
+"""End-to-end tests for the public API (38 functions across 5 namespaces)."""
 
 from __future__ import annotations
 
@@ -232,7 +232,7 @@ EXPECTED_BY_NAMESPACE: dict[str, tuple[Any, tuple[str, ...]]] = {
 
 
 def test_version_and_38_concise_exports() -> None:
-    assert scisci.__version__ == "0.3.1"
+    assert scisci.__version__ == "0.3.2"
     assert not hasattr(scisci, "metrics")
 
     all_38: list[str] = []

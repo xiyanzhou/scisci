@@ -1,4 +1,4 @@
-"""Unit tests for ``scisci.schema`` constants and v0.3.0 public exports."""
+"""Unit tests for ``scisci.schema`` constants and public exports."""
 
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ from scisci.schema import Cols, SchemaValidationError
 
 
 class TestPublicExports(unittest.TestCase):
-    """Verify top-level ``scisci`` exposes only the clean v0.3.0 public API."""
+    """Verify top-level ``scisci`` exposes only the clean public API."""
 
     def test_top_level_exports(self) -> None:
-        self.assertEqual(scisci.__version__, "0.3.1")
+        self.assertEqual(scisci.__version__, "0.3.2")
         for attr in (
             "paper",
             "novelty",

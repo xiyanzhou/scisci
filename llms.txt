@@ -1,13 +1,12 @@
 # scisci
 
-> Science of Science metrics and sparse network analysis in Python backed by Rust and Polars. Install with `pip install scisci`. Every function accepts CSV, TSV, Parquet, Arrow IPC/Feather, NDJSON/JSONL (including globs, directories, and `.gz` text files), Polars `DataFrame`/`LazyFrame`, PyArrow `Table`/`Dataset`, or `pandas.DataFrame` inputs with explicit `*_col` / `ColSpec` column names, returns `pandas.DataFrame` when given pandas inputs, and optionally writes results directly to disk via `output=`.
+> High-performance Python package for Science of Science, informetrics, and bibliometric network analysis, backed by Rust and Polars. Install with `pip install scisci`. Every function accepts CSV, TSV, Parquet, Arrow IPC/Feather, NDJSON/JSONL (including globs, directories, and `.gz` text files), Polars `DataFrame`/`LazyFrame`, PyArrow `Table`/`Dataset`, or `pandas.DataFrame` inputs with explicit `*_col` / `ColSpec` column names, returns `pandas.DataFrame` when given pandas inputs, and optionally writes results directly to disk via `output=`.
 
 ## Documentation
 
 - [README](https://raw.githubusercontent.com/xiyanzhou/scisci/main/README.md): installation, quickstart, and catalog of all 38 functions with original paper DOIs.
-- [Metrics Reference](https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/metrics.md): equations, parameters, output columns, and examples for `scisci.paper`, `scisci.novelty`, `scisci.author`, and `scisci.team`.
-- [Networks Reference](https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/networks.md): network builders, disparity backbone, centrality, Louvain communities, k-core, clustering, and structural holes.
-- [Full LLM Reference](https://raw.githubusercontent.com/xiyanzhou/scisci/main/llms-full.txt): self-contained Markdown combining exact function signatures with the full metrics and networks documentation.
+- [Reference](https://raw.githubusercontent.com/xiyanzhou/scisci/main/docs/reference.md): I/O conventions, signatures, definitions, parameters, and output columns for all 38 functions across `scisci.paper`, `scisci.novelty`, `scisci.author`, `scisci.team`, and `scisci.networks`.
+- [Full LLM Reference](https://raw.githubusercontent.com/xiyanzhou/scisci/main/llms-full.txt): self-contained Markdown combining exact typed signatures with the complete reference documentation.
 
 ## Optional
 

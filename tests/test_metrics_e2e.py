@@ -43,13 +43,13 @@ def _sorted_dicts(df: pl.DataFrame, by: list[str]) -> list[dict[str, Any]]:
 
 
 class TestTopLevelExports(unittest.TestCase):
-    """Verify clean v0.3.0 top-level package exports (no legacy metrics layer)."""
+    """Verify clean top-level package exports."""
 
     def test_top_level_and_namespace_exports(self) -> None:
         self.assertFalse(hasattr(scisci, "metrics"))
         self.assertFalse(hasattr(scisci, "Dataset"))
         self.assertFalse(hasattr(scisci, "filters"))
-        self.assertEqual(scisci.__version__, "0.3.1")
+        self.assertEqual(scisci.__version__, "0.3.2")
 
         for sym in (
             "__version__",
@@ -1056,7 +1056,7 @@ class TestFullParquetWorkflow(unittest.TestCase):
                 _assert_no_nans(df)
                 self.assertGreater(df.height, 0)
 
-            # Verify remaining pure-Polars pipelines through v0.3.0 public namespaces
+            # Verify remaining pure-Polars pipelines through public namespaces
             self.assertGreater(
                 author.career_hits(
                     pa_lf,
