@@ -165,7 +165,7 @@ def _events() -> pl.DataFrame:
 
 
 # --------------------------------------------------------------------------------------
-# Namespace & top-level export contract (38 functions, __version__ == "0.2.0")
+# Namespace & top-level export contract (38 functions, __version__ == "1.0.1")
 # --------------------------------------------------------------------------------------
 
 
@@ -232,7 +232,7 @@ EXPECTED_BY_NAMESPACE: dict[str, tuple[Any, tuple[str, ...]]] = {
 
 
 def test_version_and_38_concise_exports() -> None:
-    assert scisci.__version__ == "1.0.0"
+    assert scisci.__version__ == "1.0.1"
     assert not hasattr(scisci, "metrics")
 
     all_38: list[str] = []
