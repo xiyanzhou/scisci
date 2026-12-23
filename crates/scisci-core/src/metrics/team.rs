@@ -10,14 +10,13 @@ use rayon::prelude::*;
 
 use crate::error::{Result, ScisciError};
 use crate::graph::MISSING_YEAR;
+use crate::internal::scratch::resolve_focus_nodes;
+use crate::internal::sorted::intersect_count_ord;
 use crate::metrics::validate_offsets;
 use crate::{NodeId, INVALID_NODE_ID};
 
 /// Minimum number of focus papers before Rayon parallelism is engaged.
 const PAR_FOCUS_THRESHOLD: usize = 64;
-
-/// Minimum ratio `long.len() / short.len()` to switch from linear merge to galloping search.
-const GALLOP_RATIO_THRESHOLD: usize = 16;
 
 /// Configuration for [`team_freshness`] (Zeng et al. 2021 *Nature Human Behaviour*).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,74 +91,6 @@ fn unpack_year(packed: u64) -> i16 {
     (((packed >> 32) as u16) ^ 0x8000) as i16
 }
 
-/// Exponential galloping lower-bound search on a strictly ascending `u64` slice.
-#[inline]
-fn gallop_lower_bound_u64(slice: &[u64], mut pos: usize, target: u64) -> usize {
-    let len = slice.len();
-    if pos >= len || slice[pos] >= target {
-        return pos;
-    }
-    let mut step = 1usize;
-    let mut hi = pos + step;
-    while hi < len && slice[hi] < target {
-        pos = hi;
-        step <<= 1;
-        hi = pos.saturating_add(step);
-    }
-    let right = hi.min(len);
-    let offset = slice[pos..right].partition_point(|&x| x < target);
-    pos + offset
-}
-
-/// Count common elements between two strictly ascending `u64` slices using adaptive
-/// linear-merge or galloping intersection with bounding-box rejection.
-#[inline]
-fn intersect_count_u64(a: &[u64], b: &[u64]) -> usize {
-    if a.is_empty() || b.is_empty() {
-        return 0;
-    }
-    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-
-    if short[short.len() - 1] < long[0] || long[long.len() - 1] < short[0] {
-        return 0;
-    }
-
-    if long.len() >= short.len().saturating_mul(GALLOP_RATIO_THRESHOLD) {
-        let mut count = 0usize;
-        let mut pos = 0usize;
-        let long_len = long.len();
-        for &target in short {
-            pos = gallop_lower_bound_u64(long, pos, target);
-            if pos >= long_len {
-                break;
-            }
-            if long[pos] == target {
-                count += 1;
-                pos += 1;
-            }
-        }
-        count
-    } else {
-        let mut count = 0usize;
-        let mut i = 0usize;
-        let mut j = 0usize;
-        while i < short.len() && j < long.len() {
-            let x = short[i];
-            let y = long[j];
-            if x == y {
-                count += 1;
-                i += 1;
-                j += 1;
-            } else if x < y {
-                i += 1;
-            } else {
-                j += 1;
-            }
-        }
-        count
-    }
-}
-
 /// Per-thread scratch buffers for evaluating papers without inner-loop heap allocations.
 #[derive(Default)]
 struct TeamEvalScratch {
@@ -207,20 +138,7 @@ pub fn team_freshness(
             paper_years.len()
         )));
     }
-    if let Some(focus) = focus_papers {
-        for &pid in focus {
-            if (pid as usize) >= n_papers {
-                return Err(ScisciError::InvalidInput(format!(
-                    "focus paper_id {pid} out of range for n_papers={n_papers}"
-                )));
-            }
-        }
-    }
-
-    let target_ids: Vec<NodeId> = match focus_papers {
-        Some(focus) => focus.to_vec(),
-        None => (0..n_papers as u32).collect(),
-    };
+    let target_ids = resolve_focus_nodes(focus_papers, n_papers, "paper")?;
 
     if target_ids.is_empty() {
         return Ok(TeamFreshnessResult {
@@ -403,7 +321,7 @@ pub fn team_freshness(
                     continue;
                 }
                 let slice_j = &author_papers[sj..ej];
-                let shared = intersect_count_u64(slice_i, slice_j) as u64;
+                let shared = intersect_count_ord(slice_i, slice_j) as u64;
                 if shared > 0 {
                     repeat_pairs += 1;
                     total_shared += shared;

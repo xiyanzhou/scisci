@@ -12,6 +12,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use crate::graph::csr::{has_intersection, BipartiteGraph, CsrGraph, WeightedCsr};
+use crate::internal::scratch::{next_gen, reset_map};
 use crate::{NodeId, Result, ScisciError};
 
 /// Sentinel `i16` year value indicating a missing / unknown publication year.
@@ -217,18 +218,10 @@ impl SparseAccumulator {
                 ..
             } => {
                 touched.clear();
-                *generation = generation.wrapping_add(1);
-                if *generation == 0 {
-                    stamp.fill(0);
-                    *generation = 1;
-                }
+                let _ = next_gen(stamp, generation);
             }
             Self::Hash { map, entries } => {
-                if map.capacity() > 65_536 {
-                    *map = FxHashMap::default();
-                } else {
-                    map.clear();
-                }
+                reset_map(map);
                 entries.clear();
             }
         }

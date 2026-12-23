@@ -13,6 +13,7 @@
 //!    like `"00123"`) are stored contiguously in a packed byte arena and indexed via
 //!    [`FxHashMap<Box<str>, NodeId>`] for lossless roundtripping.
 
+use std::collections::hash_map::Entry;
 use std::fmt::{self, Write as _};
 
 use rayon::prelude::*;
@@ -209,14 +210,21 @@ impl IdInterner {
             return Ok(node);
         }
 
-        if let Some(&node) = self.numeric_map.get(&num) {
-            return Ok(node);
+        match self.numeric_map.entry(num) {
+            Entry::Occupied(e) => Ok(*e.get()),
+            Entry::Vacant(slot) => {
+                let len = self.reverse.len();
+                if len >= INVALID_NODE_ID as usize {
+                    return Err(ScisciError::NodeIdOverflow {
+                        max: INVALID_NODE_ID,
+                    });
+                }
+                let node = len as NodeId;
+                self.reverse.push(num);
+                slot.insert(node);
+                Ok(node)
+            }
         }
-
-        let node = self.next_node_id()?;
-        self.reverse.push(num);
-        self.numeric_map.insert(num, node);
-        Ok(node)
     }
 
     #[inline]
@@ -260,16 +268,23 @@ impl IdInterner {
             return self.try_intern_inline(id);
         }
 
-        if let Some(&node) = self.large_u64_map.get(&id) {
-            return Ok(node);
+        match self.large_u64_map.entry(id) {
+            Entry::Occupied(e) => Ok(*e.get()),
+            Entry::Vacant(slot) => {
+                let len = self.reverse.len();
+                if len >= INVALID_NODE_ID as usize {
+                    return Err(ScisciError::NodeIdOverflow {
+                        max: INVALID_NODE_ID,
+                    });
+                }
+                let node = len as NodeId;
+                let large_idx = self.large_u64s.len() as u64;
+                self.large_u64s.push(id);
+                self.reverse.push(TAG_LARGE_U64 | large_idx);
+                slot.insert(node);
+                Ok(node)
+            }
         }
-
-        let node = self.next_node_id()?;
-        let large_idx = self.large_u64s.len() as u64;
-        self.large_u64s.push(id);
-        self.reverse.push(TAG_LARGE_U64 | large_idx);
-        self.large_u64_map.insert(id, node);
-        Ok(node)
     }
 
     /// Intern a plain `u64` identifier, panicking only if `u32::MAX` unique nodes are exceeded.

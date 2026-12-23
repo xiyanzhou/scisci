@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Core Rust library for scisci: ID interning, sparse graphs, and Science of Science metrics."
 
 [dependencies]
+libm.workspace = true
 rayon.workspace = true
 rustc-hash.workspace = true
 thiserror.workspace = true

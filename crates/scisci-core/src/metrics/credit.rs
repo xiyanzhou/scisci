@@ -13,6 +13,7 @@ use crate::graph::{
     citation_subgraph, spgemm, BipartiteGraph, CentralityResult, CitationFocusConstraint,
     CitationNetworkConfig, CsrGraph, WeightedCsr, MISSING_YEAR,
 };
+use crate::internal::scratch::{reset_map, validate_square_citation_graphs};
 use crate::{NodeId, Result, ScisciError};
 
 /// Minimum number of focal papers before Rayon batch parallelism is engaged in `credit_share`.
@@ -127,21 +128,7 @@ fn validate_credit_share_inputs(
     paper_authors: &CsrGraph,
     focus_papers: &[NodeId],
 ) -> Result<usize> {
-    if out_refs.num_rows() != out_refs.num_cols() {
-        return Err(ScisciError::InvalidInput(format!(
-            "out_refs must be square, got ({}, {})",
-            out_refs.num_rows(),
-            out_refs.num_cols()
-        )));
-    }
-    let n = out_refs.num_nodes();
-    if in_cites.num_rows() != n || in_cites.num_cols() != n {
-        return Err(ScisciError::InvalidInput(format!(
-            "in_cites shape ({}, {}) must match out_refs ({n}, {n})",
-            in_cites.num_rows(),
-            in_cites.num_cols()
-        )));
-    }
+    let n = validate_square_citation_graphs(out_refs, in_cites)?;
     if paper_authors.num_rows() != n {
         return Err(ScisciError::InvalidInput(format!(
             "paper_authors rows ({}) must equal num_papers ({n})",
@@ -175,11 +162,7 @@ fn compute_single_credit_share_static(
         return vec![(p, focal_authors[0], 1.0)];
     }
 
-    if cocite_counts.capacity() > 65_536 {
-        *cocite_counts = FxHashMap::default();
-    } else {
-        cocite_counts.clear();
-    }
+    reset_map(cocite_counts);
 
     let mut cite_total = 0u32;
     for &u in in_cites.neighbors(p) {
@@ -341,11 +324,7 @@ fn compute_single_credit_share_temporal(
     let mut out = Vec::with_capacity(year_groups.len() * m);
 
     for (year, citers) in year_groups {
-        if cocite_counts.capacity() > 65_536 {
-            *cocite_counts = FxHashMap::default();
-        } else {
-            cocite_counts.clear();
-        }
+        reset_map(cocite_counts);
 
         let year_cites = citers.len() as u32;
         let focal_delta = (year_cites as f64) / (m as f64);
@@ -548,6 +527,22 @@ pub fn author_citation_network(
     spgemm(&bc, &b.transpose(), false)
 }
 
+#[inline]
+fn fill_indexed<F>(use_par: bool, dst: &mut [f64], f: F)
+where
+    F: Fn(usize) -> f64 + Sync,
+{
+    if use_par {
+        dst.par_iter_mut()
+            .enumerate()
+            .for_each(|(i, slot)| *slot = f(i));
+    } else {
+        for (i, slot) in dst.iter_mut().enumerate() {
+            *slot = f(i);
+        }
+    }
+}
+
 /// Computes Radicchi, Fortunato, Markines & Vespignani (2009, *Phys. Rev. E* 80:056103)
 /// diffusion of scientific credit for all authors in `author_paper`.
 ///
@@ -566,21 +561,7 @@ pub fn diffusion_of_scientific_credit(
     team_sizes: Option<&[u32]>,
     config: &DiffusionCreditConfig,
 ) -> Result<CentralityResult> {
-    if out_refs.num_rows() != out_refs.num_cols() {
-        return Err(ScisciError::InvalidInput(format!(
-            "out_refs must be square, got ({}, {})",
-            out_refs.num_rows(),
-            out_refs.num_cols()
-        )));
-    }
-    let n_papers = out_refs.num_nodes();
-    if in_cites.num_rows() != n_papers || in_cites.num_cols() != n_papers {
-        return Err(ScisciError::InvalidInput(format!(
-            "in_cites shape ({}, {}) must match out_refs ({n_papers}, {n_papers})",
-            in_cites.num_rows(),
-            in_cites.num_cols()
-        )));
-    }
+    let n_papers = validate_square_citation_graphs(out_refs, in_cites)?;
     if author_paper.num_cols() != n_papers {
         return Err(ScisciError::InvalidInput(format!(
             "author_paper cols ({}) must equal num_papers ({n_papers})",
@@ -742,84 +723,45 @@ pub fn diffusion_of_scientific_credit(
             scaled_x[a] = x[a] * inv_out_strength[a];
         }
 
-        if use_par {
-            // SpMV 1: u = B^T * scaled_x
-            u_paper.par_iter_mut().enumerate().for_each(|(p, slot)| {
-                let ik = inv_k[p];
-                if ik == 0.0 {
-                    *slot = 0.0;
-                } else {
-                    let s: f64 = paper_authors
-                        .neighbors(p as NodeId)
-                        .iter()
-                        .map(|&a| scaled_x[a as usize])
-                        .sum();
-                    *slot = s * ik;
-                }
-            });
-
-            // SpMV 2: v = C^T * u (excluding paper self-loops)
-            v_paper.par_iter_mut().enumerate().for_each(|(p, slot)| {
-                if inv_k[p] == 0.0 {
-                    *slot = 0.0;
-                } else {
-                    let p_id = p as NodeId;
-                    *slot = c_in_ref
-                        .neighbors(p_id)
-                        .iter()
-                        .filter(|&&src| src != p_id)
-                        .map(|&src| u_paper[src as usize])
-                        .sum();
-                }
-            });
-
-            // SpMV 3: y = B * v, plus restart + dangling redistribution
-            x_next.par_iter_mut().enumerate().for_each(|(b, slot)| {
-                let incoming: f64 = author_papers
-                    .neighbors(b as NodeId)
+        // SpMV 1: u = B^T * scaled_x
+        fill_indexed(use_par, &mut u_paper, |p| {
+            let ik = inv_k[p];
+            if ik == 0.0 {
+                0.0
+            } else {
+                let s: f64 = paper_authors
+                    .neighbors(p as NodeId)
                     .iter()
-                    .map(|&p| v_paper[p as usize] * inv_k[p as usize])
+                    .map(|&a| scaled_x[a as usize])
                     .sum();
-                *slot = alpha * incoming + restart_coeff * pers[b];
-            });
-        } else {
-            for (p, slot) in u_paper.iter_mut().enumerate() {
-                let ik = inv_k[p];
-                if ik == 0.0 {
-                    *slot = 0.0;
-                } else {
-                    let s: f64 = paper_authors
-                        .neighbors(p as NodeId)
-                        .iter()
-                        .map(|&a| scaled_x[a as usize])
-                        .sum();
-                    *slot = s * ik;
-                }
+                s * ik
             }
+        });
 
-            for (p, slot) in v_paper.iter_mut().enumerate() {
-                if inv_k[p] == 0.0 {
-                    *slot = 0.0;
-                } else {
-                    let p_id = p as NodeId;
-                    *slot = c_in_ref
-                        .neighbors(p_id)
-                        .iter()
-                        .filter(|&&src| src != p_id)
-                        .map(|&src| u_paper[src as usize])
-                        .sum();
-                }
-            }
-
-            for (b, slot) in x_next.iter_mut().enumerate() {
-                let incoming: f64 = author_papers
-                    .neighbors(b as NodeId)
+        // SpMV 2: v = C^T * u (excluding paper self-loops)
+        fill_indexed(use_par, &mut v_paper, |p| {
+            if inv_k[p] == 0.0 {
+                0.0
+            } else {
+                let p_id = p as NodeId;
+                c_in_ref
+                    .neighbors(p_id)
                     .iter()
-                    .map(|&p| v_paper[p as usize] * inv_k[p as usize])
-                    .sum();
-                *slot = alpha * incoming + restart_coeff * pers[b];
+                    .filter(|&&src| src != p_id)
+                    .map(|&src| u_paper[src as usize])
+                    .sum()
             }
-        }
+        });
+
+        // SpMV 3: y = B * v, plus restart + dangling redistribution
+        fill_indexed(use_par, &mut x_next, |b| {
+            let incoming: f64 = author_papers
+                .neighbors(b as NodeId)
+                .iter()
+                .map(|&p| v_paper[p as usize] * inv_k[p as usize])
+                .sum();
+            alpha * incoming + restart_coeff * pers[b]
+        });
 
         let sum: f64 = x_next.iter().sum();
         if sum > 0.0 && (sum - 1.0).abs() > 1e-12 {

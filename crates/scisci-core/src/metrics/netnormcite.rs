@@ -8,6 +8,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 
 use crate::graph::{CsrGraph, MISSING_YEAR};
+use crate::internal::scratch::{reset_set, resolve_focus_nodes, validate_square_citation_graphs};
 use crate::{NodeId, Result, ScisciError};
 
 /// Minimum number of nodes/focus papers before Rayon parallelism is engaged.
@@ -241,11 +242,7 @@ impl NetNormScratch {
             }
             let target_year = target_y32 as i16;
 
-            if self.seen.capacity() > 65_536 {
-                self.seen = FxHashSet::default();
-            } else {
-                self.seen.clear();
-            }
+            reset_set(&mut self.seen);
 
             let mut neighbor_count = 0u64;
             let mut neighbor_cite_sum = 0u64;
@@ -288,21 +285,7 @@ pub fn netnormcite_index(
     focus_papers: Option<&[NodeId]>,
     config: &NetNormCiteConfig,
 ) -> Result<NetNormCiteResult> {
-    if out_refs.num_rows() != out_refs.num_cols() {
-        return Err(ScisciError::InvalidInput(format!(
-            "out_refs must be square, got ({}, {})",
-            out_refs.num_rows(),
-            out_refs.num_cols()
-        )));
-    }
-    let n = out_refs.num_nodes();
-    if in_cites.num_rows() != n || in_cites.num_cols() != n {
-        return Err(ScisciError::InvalidInput(format!(
-            "in_cites shape ({}, {}) must match out_refs ({n}, {n})",
-            in_cites.num_rows(),
-            in_cites.num_cols()
-        )));
-    }
+    let n = validate_square_citation_graphs(out_refs, in_cites)?;
     if pub_years.len() != n {
         return Err(ScisciError::InvalidInput(format!(
             "pub_years length ({}) must equal num_nodes ({n})",
@@ -316,19 +299,7 @@ pub fn netnormcite_index(
         )));
     }
 
-    let paper_ids: Vec<NodeId> = match focus_papers {
-        Some(ids) => {
-            for &id in ids {
-                if (id as usize) >= n {
-                    return Err(ScisciError::InvalidInput(format!(
-                        "focus paper {id} out of bounds for {n} papers"
-                    )));
-                }
-            }
-            ids.to_vec()
-        }
-        None => (0..n as NodeId).collect(),
-    };
+    let paper_ids = resolve_focus_nodes(focus_papers, n, "paper")?;
 
     let m = paper_ids.len();
     if m == 0 {

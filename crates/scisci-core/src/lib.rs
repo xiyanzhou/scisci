@@ -11,6 +11,7 @@
 pub mod error;
 pub mod graph;
 pub mod id_map;
+pub(crate) mod internal;
 pub mod metrics;
 
 pub use error::{Result, ScisciError};

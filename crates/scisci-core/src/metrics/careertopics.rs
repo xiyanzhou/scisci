@@ -13,6 +13,8 @@ use crate::graph::{
     largest_connected_component, louvain_unweighted, ConnectionMode, CsrGraph, LouvainConfig,
     WeightedCsr,
 };
+use crate::internal::rng::SplitMix64;
+use crate::internal::scratch::resolve_focus_nodes;
 use crate::{NodeId, Result, ScisciError};
 
 /// Minimum number of focus authors before Rayon parallelism is engaged.
@@ -93,36 +95,6 @@ pub struct CareerTopicsResult {
     pub author_switch_z_scores: Vec<f64>,
     /// Zeng et al. (2019) relative switching ratio $P / \mu_{\text{null}}$ (`f64::NAN` if undefined).
     pub author_relative_switching: Vec<f64>,
-}
-
-/// Minimal inline SplitMix64 PRNG (zero external crates).
-struct SplitMix64 {
-    state: u64,
-}
-
-impl SplitMix64 {
-    #[inline]
-    fn new(seed: u64) -> Self {
-        Self { state: seed }
-    }
-
-    #[inline]
-    fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    #[inline]
-    fn shuffle_u32(&mut self, slice: &mut [u32]) {
-        let n = slice.len();
-        for i in (1..n).rev() {
-            let j = (self.next_u64() as usize) % (i + 1);
-            slice.swap(i, j);
-        }
-    }
 }
 
 /// Per-author intermediate result produced by worker threads before flat assembly.
@@ -328,7 +300,7 @@ impl AuthorScratch {
                     let mut mean = 0.0f64;
                     let mut m2 = 0.0f64;
                     for s_idx in 1..=config.null_shuffles {
-                        prng.shuffle_u32(&mut self.shuffled_seq);
+                        prng.shuffle(&mut self.shuffled_seq);
                         let mut shuf_sw = 0u32;
                         for w in self.shuffled_seq.windows(2) {
                             if w[0] != w[1] {
@@ -412,19 +384,7 @@ pub fn career_cociting_network_topics(
         )));
     }
 
-    let targets: Vec<NodeId> = match focus_authors {
-        Some(ids) => {
-            for &id in ids {
-                if (id as usize) >= n_authors {
-                    return Err(ScisciError::InvalidInput(format!(
-                        "focus author {id} out of bounds for {n_authors} authors"
-                    )));
-                }
-            }
-            ids.to_vec()
-        }
-        None => (0..n_authors as NodeId).collect(),
-    };
+    let targets = resolve_focus_nodes(focus_authors, n_authors, "author")?;
 
     if targets.is_empty() {
         return Ok(CareerTopicsResult {

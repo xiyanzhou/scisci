@@ -13,6 +13,12 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use crate::graph::{has_intersection, intersect_count, CsrGraph, MISSING_YEAR};
+use crate::internal::scratch::{
+    next_gen_pair, passes_cite_window, passes_ref_window, reset_map, reset_vec,
+    resolve_focus_nodes, validate_pub_years_opt, validate_square_citation_graphs,
+    validate_year_window,
+};
+use crate::internal::sorted::intersect_indexed_ord;
 use crate::{NodeId, Result, ScisciError};
 
 /// Maximum graph node count for which per-thread dense generation-stamped marker arrays
@@ -22,9 +28,6 @@ const DENSE_MARKER_MAX_NODES: usize = 2_000_000;
 
 /// Minimum number of focus papers before Rayon parallelism is engaged.
 const PAR_FOCUS_THRESHOLD: usize = 64;
-
-/// Minimum ratio `long.len() / short.len()` to switch from merge scan to galloping search.
-const GALLOP_RATIO_THRESHOLD: usize = 16;
 
 /// Capacity cap above which reusable thread-local scratch buffers are reallocated to avoid
 /// pinning excessive memory after processing a mega-cited paper.
@@ -187,66 +190,17 @@ fn validate_citation_inputs(
     cite_window: Option<(i16, i16)>,
     ref_window: Option<(i16, i16)>,
 ) -> Result<Vec<NodeId>> {
-    if out_refs.num_rows() != out_refs.num_cols() {
-        return Err(ScisciError::InvalidInput(format!(
-            "out_refs must be square, got ({}, {})",
-            out_refs.num_rows(),
-            out_refs.num_cols()
-        )));
-    }
-    let n = out_refs.num_nodes();
-    if in_cites.num_rows() != n || in_cites.num_cols() != n {
-        return Err(ScisciError::InvalidInput(format!(
-            "in_cites shape ({}, {}) must match out_refs ({n}, {n})",
-            in_cites.num_rows(),
-            in_cites.num_cols()
-        )));
-    }
-    if let Some((lo, hi)) = cite_window {
-        if lo > hi {
-            return Err(ScisciError::InvalidInput(format!(
-                "cite_window lower bound ({lo}) exceeds upper bound ({hi})"
-            )));
-        }
-    }
-    if let Some((lo, hi)) = ref_window {
-        if lo > hi {
-            return Err(ScisciError::InvalidInput(format!(
-                "ref_window lower bound ({lo}) exceeds upper bound ({hi})"
-            )));
-        }
-    }
+    let n = validate_square_citation_graphs(out_refs, in_cites)?;
+    validate_year_window(cite_window, "cite_window")?;
+    validate_year_window(ref_window, "ref_window")?;
     let needs_year = cite_window.is_some() || ref_window.is_some();
-    match pub_years {
-        Some(years) => {
-            if years.len() != n {
-                return Err(ScisciError::InvalidInput(format!(
-                    "pub_years length ({}) must equal num_nodes ({n})",
-                    years.len()
-                )));
-            }
-        }
-        None if needs_year => {
-            return Err(ScisciError::InvalidInput(
-                "pub_years is required when cite_window or ref_window is configured".to_string(),
-            ));
-        }
-        None => {}
-    }
-
-    match focus_papers {
-        Some(ids) => {
-            for &id in ids {
-                if (id as usize) >= n {
-                    return Err(ScisciError::InvalidInput(format!(
-                        "focus paper {id} out of bounds for {n} papers"
-                    )));
-                }
-            }
-            Ok(ids.to_vec())
-        }
-        None => Ok((0..n as NodeId).collect()),
-    }
+    validate_pub_years_opt(
+        pub_years,
+        n,
+        needs_year,
+        "pub_years is required when cite_window or ref_window is configured",
+    )?;
+    resolve_focus_nodes(focus_papers, n, "paper")
 }
 
 fn validate_disruption_config(config: &DisruptionConfig) -> Result<()> {
@@ -392,60 +346,6 @@ enum PaperMarker {
     },
 }
 
-#[inline]
-fn next_gen_pair(stamp: &mut [u32], gen_cite: &mut u32) -> (u32, u32) {
-    let next_gen = gen_cite.wrapping_add(2);
-    if next_gen == 0 || next_gen == u32::MAX || *gen_cite == 0 {
-        if *gen_cite != 0 {
-            stamp.fill(0);
-        }
-        *gen_cite = 1;
-    } else {
-        *gen_cite = next_gen;
-    }
-    (*gen_cite, *gen_cite + 1)
-}
-
-#[inline]
-fn passes_cite_window(
-    u: NodeId,
-    y_p: i32,
-    cite_bounds: Option<(i32, i32)>,
-    pub_years: Option<&[i16]>,
-) -> bool {
-    if let (Some((lc, uc)), Some(years)) = (cite_bounds, pub_years) {
-        let yu = years[u as usize];
-        if yu == MISSING_YEAR {
-            return false;
-        }
-        let delta = yu as i32 - y_p;
-        if delta < lc || delta > uc {
-            return false;
-        }
-    }
-    true
-}
-
-#[inline]
-fn passes_ref_window(
-    r: NodeId,
-    y_p: i32,
-    ref_bounds: Option<(i32, i32)>,
-    pub_years: Option<&[i16]>,
-) -> bool {
-    if let (Some((lr, ur)), Some(years)) = (ref_bounds, pub_years) {
-        let yr = years[r as usize];
-        if yr == MISSING_YEAR {
-            return false;
-        }
-        let age = y_p - yr as i32;
-        if age < lr || age > ur {
-            return false;
-        }
-    }
-    true
-}
-
 impl PaperMarker {
     fn new(num_nodes: usize, needs_counts: bool) -> Self {
         match (num_nodes <= DENSE_MARKER_MAX_NODES, needs_counts) {
@@ -531,11 +431,7 @@ impl PaperMarker {
                 (c_count, r_count, c_count - nj, nj, nk)
             }
             Self::HashBinary { states } => {
-                if states.capacity() > 65_536 {
-                    *states = FxHashMap::default();
-                } else {
-                    states.clear();
-                }
+                reset_map(states);
 
                 let mut c_count = 0u32;
                 for &c in in_cites.neighbors(p) {
@@ -634,11 +530,7 @@ impl PaperMarker {
                 (c_count, r_count, c_count - c_seen_any, nj, nk)
             }
             Self::HashCount { states } => {
-                if states.capacity() > 65_536 {
-                    *states = FxHashMap::default();
-                } else {
-                    states.clear();
-                }
+                reset_map(states);
 
                 let mut c_count = 0u32;
                 for &c in in_cites.neighbors(p) {
@@ -846,11 +738,7 @@ fn collect_valid_refs<'a>(
     {
         return raw;
     }
-    if scratch.capacity() > SCRATCH_SHRINK_THRESHOLD {
-        *scratch = Vec::new();
-    } else {
-        scratch.clear();
-    }
+    reset_vec(scratch, SCRATCH_SHRINK_THRESHOLD);
     for &r in raw {
         if r == p || !passes_ref_window(r, y_p, ref_bounds, pub_years) {
             continue;
@@ -881,11 +769,7 @@ fn collect_valid_citers<'a>(
     {
         return raw;
     }
-    if scratch.capacity() > SCRATCH_SHRINK_THRESHOLD {
-        *scratch = Vec::new();
-    } else {
-        scratch.clear();
-    }
+    reset_vec(scratch, SCRATCH_SHRINK_THRESHOLD);
     for &c in raw {
         if c == p || !passes_cite_window(c, y_p, cite_bounds, pub_years) {
             continue;
@@ -1048,87 +932,29 @@ pub fn disruption_nok(
 // ============================================================================
 
 #[inline]
-fn gallop_lower_bound(slice: &[NodeId], start: usize, target: NodeId) -> usize {
-    let len = slice.len();
-    if start >= len || slice[start] >= target {
-        return start;
+fn uf_find(parent: &mut [u32], mut x: u32) -> u32 {
+    while parent[x as usize] != x {
+        let p = parent[x as usize];
+        let gp = parent[p as usize];
+        parent[x as usize] = gp;
+        x = gp;
     }
-    let mut step = 1usize;
-    let mut lo = start;
-    let mut hi = start + 1;
-    while hi < len && slice[hi] < target {
-        lo = hi;
-        step <<= 1;
-        hi = start.saturating_add(step).min(len);
-    }
-    let rel = slice[lo + 1..hi].partition_point(|&v| v < target);
-    lo + 1 + rel
+    x
 }
 
-/// Calls `on_match(idx_in_cp)` for each element of `rc` that appears in sorted slice `cp`,
-/// excluding `skip_idx` (self-loop guard).
 #[inline]
-fn intersect_rc_with_cp<F>(rc: &[NodeId], cp: &[NodeId], skip_idx: usize, mut on_match: F)
-where
-    F: FnMut(usize),
-{
-    if rc.is_empty() || cp.is_empty() {
-        return;
+fn uf_union(parent: &mut [u32], size: &mut [u32], a: u32, b: u32) -> bool {
+    let mut ra = uf_find(parent, a);
+    let mut rb = uf_find(parent, b);
+    if ra == rb {
+        return false;
     }
-    if rc[rc.len() - 1] < cp[0] || cp[cp.len() - 1] < rc[0] {
-        return;
+    if size[ra as usize] < size[rb as usize] {
+        std::mem::swap(&mut ra, &mut rb);
     }
-
-    if cp.len() >= rc.len().saturating_mul(GALLOP_RATIO_THRESHOLD) {
-        let mut pos_cp = 0usize;
-        let len_cp = cp.len();
-        for &target in rc {
-            pos_cp = gallop_lower_bound(cp, pos_cp, target);
-            if pos_cp >= len_cp {
-                break;
-            }
-            if cp[pos_cp] == target {
-                if pos_cp != skip_idx {
-                    on_match(pos_cp);
-                }
-                pos_cp += 1;
-            }
-        }
-    } else if rc.len() >= cp.len().saturating_mul(GALLOP_RATIO_THRESHOLD) {
-        let mut pos_rc = 0usize;
-        let len_rc = rc.len();
-        for (idx_cp, &target) in cp.iter().enumerate() {
-            if idx_cp == skip_idx {
-                continue;
-            }
-            pos_rc = gallop_lower_bound(rc, pos_rc, target);
-            if pos_rc >= len_rc {
-                break;
-            }
-            if rc[pos_rc] == target {
-                on_match(idx_cp);
-                pos_rc += 1;
-            }
-        }
-    } else {
-        let mut i = 0usize;
-        let mut j = 0usize;
-        while i < rc.len() && j < cp.len() {
-            let x = rc[i];
-            let y = cp[j];
-            if x == y {
-                if j != skip_idx {
-                    on_match(j);
-                }
-                i += 1;
-                j += 1;
-            } else if x < y {
-                i += 1;
-            } else {
-                j += 1;
-            }
-        }
-    }
+    parent[rb as usize] = ra;
+    size[ra as usize] += size[rb as usize];
+    true
 }
 
 /// Reusable thread-local buffers for [`multidimensional_impact`].
@@ -1136,93 +962,8 @@ where
 struct MultiImpactScratch {
     cp_buf: Vec<NodeId>,
     rp_buf: Vec<NodeId>,
-    edges: Vec<(u32, u32)>,
-    deg: Vec<u32>,
-    adj_offsets: Vec<usize>,
-    adj_targets: Vec<u32>,
-    write_pos: Vec<usize>,
-    visited: Vec<u8>,
-    queue: Vec<u32>,
-}
-
-impl MultiImpactScratch {
-    #[inline]
-    fn reset_vec<T>(v: &mut Vec<T>) {
-        if v.capacity() > SCRATCH_SHRINK_THRESHOLD {
-            *v = Vec::new();
-        } else {
-            v.clear();
-        }
-    }
-
-    /// Computes weakly connected components of undirected graph on `0..k` with edge list `self.edges`
-    /// using flat CSR construction + iterative BFS (zero recursion, zero per-vertex Vecs).
-    fn count_weak_components_bfs(&mut self, k: usize) -> u32 {
-        if self.edges.is_empty() {
-            return k as u32;
-        }
-
-        Self::reset_vec(&mut self.deg);
-        self.deg.resize(k, 0);
-        for &(a, b) in &self.edges {
-            self.deg[a as usize] += 1;
-            self.deg[b as usize] += 1;
-        }
-
-        Self::reset_vec(&mut self.adj_offsets);
-        self.adj_offsets.reserve(k + 1);
-        self.adj_offsets.push(0);
-        let mut total = 0usize;
-        for &d in &self.deg {
-            total += d as usize;
-            self.adj_offsets.push(total);
-        }
-
-        Self::reset_vec(&mut self.adj_targets);
-        self.adj_targets.resize(total, 0);
-        Self::reset_vec(&mut self.write_pos);
-        self.write_pos.extend_from_slice(&self.adj_offsets[..k]);
-
-        for &(a, b) in &self.edges {
-            let pa = self.write_pos[a as usize];
-            self.adj_targets[pa] = b;
-            self.write_pos[a as usize] = pa + 1;
-
-            let pb = self.write_pos[b as usize];
-            self.adj_targets[pb] = a;
-            self.write_pos[b as usize] = pb + 1;
-        }
-
-        Self::reset_vec(&mut self.visited);
-        self.visited.resize(k, 0);
-        Self::reset_vec(&mut self.queue);
-
-        let mut components = 0u32;
-        for start in 0..k {
-            if self.visited[start] != 0 {
-                continue;
-            }
-            components += 1;
-            self.visited[start] = 1;
-            self.queue.clear();
-            self.queue.push(start as u32);
-            let mut head = 0usize;
-            while head < self.queue.len() {
-                let u = self.queue[head] as usize;
-                head += 1;
-                let row_start = self.adj_offsets[u];
-                let row_end = self.adj_offsets[u + 1];
-                for &v in &self.adj_targets[row_start..row_end] {
-                    let v_idx = v as usize;
-                    if self.visited[v_idx] == 0 {
-                        self.visited[v_idx] = 1;
-                        self.queue.push(v);
-                    }
-                }
-            }
-        }
-        components
-    }
+    uf_parent: Vec<u32>,
+    uf_size: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1282,20 +1023,20 @@ fn evaluate_multidimensional_paper(
     let ref_bounds = config.ref_window.map(|(lo, hi)| (lo as i32, hi as i32));
     let cite_bounds = config.cite_window.map(|(lo, hi)| (lo as i32, hi as i32));
 
-    let cp = collect_valid_citers(
-        p,
-        in_cites,
-        y_p,
-        cite_bounds,
-        pub_years,
-        &mut scratch.cp_buf,
-    );
+    let MultiImpactScratch {
+        cp_buf,
+        rp_buf,
+        uf_parent,
+        uf_size,
+    } = scratch;
+
+    let cp = collect_valid_citers(p, in_cites, y_p, cite_bounds, pub_years, cp_buf);
     let k = cp.len();
     if k == 0 {
         return PaperMultiImpactEval::empty();
     }
 
-    let rp = collect_valid_refs(p, out_refs, y_p, ref_bounds, pub_years, &mut scratch.rp_buf);
+    let rp = collect_valid_refs(p, out_refs, y_p, ref_bounds, pub_years, rp_buf);
     let has_refs = !rp.is_empty();
 
     // Axis B: Dependence / Independence & Bibliographic Coupling Depth.
@@ -1334,17 +1075,27 @@ fn evaluate_multidimensional_paper(
         };
     }
 
-    MultiImpactScratch::reset_vec(&mut scratch.edges);
+    reset_vec(uf_parent, SCRATCH_SHRINK_THRESHOLD);
+    uf_parent.extend(0..k as u32);
+    reset_vec(uf_size, SCRATCH_SHRINK_THRESHOLD);
+    uf_size.resize(k, 1);
+
     let mut tr_citing = 0u64;
     let mut citing_gt0_cnt = 0u32;
+    let mut citing_components = k as u32;
 
     for (a, &c) in cp.iter().enumerate() {
         let rc = out_refs.neighbors(c);
         let mut r_citing_c = 0u64;
         let a_u32 = a as u32;
-        intersect_rc_with_cp(rc, cp, a, |b| {
+        intersect_indexed_ord(rc, cp, |_, _, b| {
+            if b == a {
+                return;
+            }
             r_citing_c += 1;
-            scratch.edges.push((a_u32, b as u32));
+            if uf_union(uf_parent, uf_size, a_u32, b as u32) {
+                citing_components -= 1;
+            }
         });
         if r_citing_c > 0 {
             tr_citing += r_citing_c;
@@ -1352,8 +1103,6 @@ fn evaluate_multidimensional_paper(
         }
     }
 
-    // `cp` is no longer borrowed after this point; run iterative BFS using `scratch`.
-    let citing_components = scratch.count_weak_components_bfs(k);
     let k_f = k as f64;
     let citation_depth = (tr_citing as f64) / k_f;
     let pcp_citing_gt0 = (citing_gt0_cnt as f64) / k_f;
@@ -1380,7 +1129,7 @@ fn evaluate_multidimensional_paper(
 ///
 /// - Axis A (Citation Depth and Breadth): internal citation connectivity inside the induced
 ///   citing subgraph $G_C(p)$ (`tr_citing`, `citation_depth`, `pcp_citing_gt0`,
-///   `citation_breadth`, `citing_components` via iterative BFS, and `normalized_citing_components`).
+///   `citation_breadth`, `citing_components` via inline union-find, and `normalized_citing_components`).
 /// - Axis B (Citation Dependence and Bibliographic Coupling Depth): shared references between
 ///   citing papers $C(p)$ and focal references $R(p)$ (`tr_cited`, `mean_shared_refs`,
 ///   `citation_dependence`, `citation_independence`).

@@ -12,91 +12,9 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use crate::graph::MISSING_YEAR;
+use crate::internal::rng::Xoshiro256PlusPlus;
 use crate::metrics::validate_offsets;
 use crate::{Result, ScisciError};
-
-// ============================================================================
-// Inline Deterministic PRNG: SplitMix64 + Xoshiro256++ (Blackman & Vigna 2018)
-// ============================================================================
-
-#[derive(Debug, Clone)]
-struct SplitMix64 {
-    state: u64,
-}
-
-impl SplitMix64 {
-    #[inline]
-    fn new(seed: u64) -> Self {
-        Self { state: seed }
-    }
-
-    #[inline]
-    fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-}
-
-#[derive(Debug, Clone)]
-struct Xoshiro256PlusPlus {
-    s: [u64; 4],
-}
-
-impl Xoshiro256PlusPlus {
-    #[inline]
-    fn seed_from_u64(seed: u64) -> Self {
-        let mut sm = SplitMix64::new(seed);
-        let mut s = [sm.next_u64(), sm.next_u64(), sm.next_u64(), sm.next_u64()];
-        if s == [0, 0, 0, 0] {
-            s[0] = 0x9e37_79b9_7f4a_7c15;
-        }
-        Self { s }
-    }
-
-    /// Derives an independent deterministic PRNG stream for `(base_seed, venue_id)`.
-    #[inline]
-    fn from_venue(base_seed: u64, venue_id: u32) -> Self {
-        let mixed = base_seed
-            ^ u64::from(venue_id).wrapping_mul(0x517c_c1b7_2722_0a95)
-            ^ 0x94d0_49bb_1331_11eb;
-        Self::seed_from_u64(mixed)
-    }
-
-    #[inline]
-    fn next_u64(&mut self) -> u64 {
-        let result = self.s[0]
-            .wrapping_add(self.s[3])
-            .rotate_left(23)
-            .wrapping_add(self.s[0]);
-        let t = self.s[1] << 17;
-        self.s[2] ^= self.s[0];
-        self.s[3] ^= self.s[1];
-        self.s[1] ^= self.s[2];
-        self.s[0] ^= self.s[3];
-        self.s[2] ^= t;
-        self.s[3] = self.s[3].rotate_left(45);
-        result
-    }
-
-    /// Unbiased random integer in `0..bound` via Lemire's rejection sampling.
-    #[inline]
-    fn gen_range_usize(&mut self, bound: usize) -> usize {
-        debug_assert!(bound > 0);
-        let b = bound as u64;
-        let threshold = b.wrapping_neg() % b;
-        loop {
-            let x = self.next_u64();
-            let prod = u128::from(x) * u128::from(b);
-            let low = prod as u64;
-            if low >= threshold {
-                return (prod >> 64) as usize;
-            }
-        }
-    }
-}
 
 // ============================================================================
 // Public Configuration & Result Types

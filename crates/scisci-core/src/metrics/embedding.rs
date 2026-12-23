@@ -17,6 +17,9 @@ use rayon::prelude::*;
 
 use crate::error::{Result, ScisciError};
 use crate::graph::{CsrGraph, MISSING_YEAR};
+use crate::internal::rng::Xoshiro256PlusPlus;
+use crate::internal::scratch::{passes_cite_window, passes_ref_window, validate_year_window};
+use crate::internal::stats::linear_quantile_sorted;
 use crate::metrics::validate_offsets;
 use crate::NodeId;
 
@@ -271,89 +274,6 @@ fn dot_f64_slice(a: &[f64], b: &[f64]) -> f64 {
         tail += xa * xb;
     }
     (s0 + s1) + (s2 + s3) + tail
-}
-
-/// Exact linear-interpolation quantile (`numpy.percentile(..., method="linear")`) on a non-empty
-/// sorted slice.
-#[inline]
-fn linear_quantile_sorted(sorted: &[f64], q: f64) -> f64 {
-    debug_assert!(!sorted.is_empty());
-    let n = sorted.len();
-    if n == 1 {
-        return sorted[0];
-    }
-    let pos = q * ((n - 1) as f64);
-    let lo = pos.floor() as usize;
-    let hi = pos.ceil() as usize;
-    let frac = pos - (lo as f64);
-    sorted[lo] + frac * (sorted[hi] - sorted[lo])
-}
-
-// ============================================================================
-// Inline Deterministic PRNG for Subsampling Mega-Review Reference Lists
-// ============================================================================
-
-struct SampleRng {
-    s: [u64; 4],
-}
-
-impl SampleRng {
-    #[inline]
-    fn from_paper_seed(base_seed: u64, paper_idx: u64) -> Self {
-        let mut z = base_seed ^ paper_idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let mut next_sm = || -> u64 {
-            z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut x = z;
-            x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            x ^ (x >> 31)
-        };
-        let mut s = [next_sm(), next_sm(), next_sm(), next_sm()];
-        if s == [0, 0, 0, 0] {
-            s[0] = 0x9e37_79b9_7f4a_7c15;
-        }
-        Self { s }
-    }
-
-    #[inline]
-    fn next_u64(&mut self) -> u64 {
-        let result = self.s[0]
-            .wrapping_add(self.s[3])
-            .rotate_left(23)
-            .wrapping_add(self.s[0]);
-        let t = self.s[1] << 17;
-        self.s[2] ^= self.s[0];
-        self.s[3] ^= self.s[1];
-        self.s[1] ^= self.s[2];
-        self.s[0] ^= self.s[3];
-        self.s[2] ^= t;
-        self.s[3] = self.s[3].rotate_left(45);
-        result
-    }
-
-    #[inline]
-    fn gen_range_usize(&mut self, bound: usize) -> usize {
-        debug_assert!(bound > 0);
-        let b = bound as u64;
-        let threshold = b.wrapping_neg() % b;
-        loop {
-            let x = self.next_u64();
-            let prod = u128::from(x) * u128::from(b);
-            if (prod as u64) >= threshold {
-                return (prod >> 64) as usize;
-            }
-        }
-    }
-
-    /// Partial Fisher-Yates shuffle placing `k` uniformly sampled elements into `slice[..k]`.
-    #[inline]
-    fn partial_shuffle<U>(&mut self, slice: &mut [U], k: usize) {
-        let n = slice.len();
-        for i in 0..k.min(n) {
-            let j = i + self.gen_range_usize(n - i);
-            slice.swap(i, j);
-        }
-    }
 }
 
 // ============================================================================
@@ -645,7 +565,7 @@ fn eval_embedding_novelty_row<T: EmbeddingFloat>(
     // Optional deterministic subsampling cap for mega-review papers.
     let k = if let Some(cap) = config.max_refs {
         if m > cap {
-            let mut rng = SampleRng::from_paper_seed(config.seed, paper_idx as u64);
+            let mut rng = Xoshiro256PlusPlus::from_paper_seed(config.seed, paper_idx as u64);
             rng.partial_shuffle(&mut scratch.valid_refs, cap);
             cap
         } else {
@@ -807,21 +727,8 @@ pub struct SemanticDisruptionConfig {
 
 impl SemanticDisruptionConfig {
     fn validate(&self) -> Result<()> {
-        if let Some((lo, hi)) = self.cite_window {
-            if lo > hi {
-                return Err(ScisciError::InvalidInput(format!(
-                    "cite_window lower ({lo}) > upper ({hi})"
-                )));
-            }
-        }
-        if let Some((lo, hi)) = self.ref_window {
-            if lo > hi {
-                return Err(ScisciError::InvalidInput(format!(
-                    "ref_window lower ({lo}) > upper ({hi})"
-                )));
-            }
-        }
-        Ok(())
+        validate_year_window(self.cite_window, "cite_window")?;
+        validate_year_window(self.ref_window, "ref_window")
     }
 }
 
@@ -1104,19 +1011,11 @@ pub fn semantic_disruption_normalized<T: EmbeddingFloat>(
         scratch.sum_r.fill(0.0);
         let mut m_r: usize = 0;
         for &r in out_refs.neighbors(p) {
-            if r == p || !embeddings.is_valid(r as usize) {
+            if r == p
+                || !embeddings.is_valid(r as usize)
+                || !passes_ref_window(r, y_p, ref_bounds, pub_years)
+            {
                 continue;
-            }
-            if let Some((lo, hi)) = ref_bounds {
-                let years = pub_years.expect("validated pub_years presence");
-                let yr = years[r as usize];
-                if yr == MISSING_YEAR {
-                    continue;
-                }
-                let age = y_p - i32::from(yr);
-                if age < lo || age > hi {
-                    continue;
-                }
             }
             T::add_into_f64(
                 &mut scratch.sum_r,
@@ -1128,19 +1027,11 @@ pub fn semantic_disruption_normalized<T: EmbeddingFloat>(
         scratch.sum_c.fill(0.0);
         let mut m_c: usize = 0;
         for &c in in_cites.neighbors(p) {
-            if c == p || !embeddings.is_valid(c as usize) {
+            if c == p
+                || !embeddings.is_valid(c as usize)
+                || !passes_cite_window(c, y_p, cite_bounds, pub_years)
+            {
                 continue;
-            }
-            if let Some((lo, hi)) = cite_bounds {
-                let years = pub_years.expect("validated pub_years presence");
-                let yc = years[c as usize];
-                if yc == MISSING_YEAR {
-                    continue;
-                }
-                let lag = i32::from(yc) - y_p;
-                if lag < lo || lag > hi {
-                    continue;
-                }
             }
             T::add_into_f64(
                 &mut scratch.sum_c,

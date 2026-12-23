@@ -5,13 +5,11 @@
 
 use rayon::prelude::*;
 
+use crate::internal::sorted::{has_intersection_ord, intersect_count_ord};
 use crate::{NodeId, Result, ScisciError};
 
 /// Minimum number of edges before parallel row sorting/deduplication is engaged.
 const PAR_SORT_EDGE_THRESHOLD: usize = 65_536;
-
-/// Minimum ratio `long.len() / short.len()` to prefer galloping search over linear merge.
-const GALLOP_RATIO_THRESHOLD: usize = 16;
 
 /// Computes the number of common elements in two strictly ascending `NodeId` slices.
 ///
@@ -20,21 +18,7 @@ const GALLOP_RATIO_THRESHOLD: usize = 16;
 /// heavy-tailed citation networks).
 #[inline]
 pub fn intersect_count(a: &[NodeId], b: &[NodeId]) -> usize {
-    if a.is_empty() || b.is_empty() {
-        return 0;
-    }
-    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-
-    // Fast bounding-box rejection.
-    if short[short.len() - 1] < long[0] || long[long.len() - 1] < short[0] {
-        return 0;
-    }
-
-    if long.len() >= short.len().saturating_mul(GALLOP_RATIO_THRESHOLD) {
-        intersect_count_gallop(short, long)
-    } else {
-        intersect_count_merge(short, long)
-    }
+    intersect_count_ord(a, b)
 }
 
 /// Returns `true` if two strictly ascending `NodeId` slices share at least one element.
@@ -42,104 +26,31 @@ pub fn intersect_count(a: &[NodeId], b: &[NodeId]) -> usize {
 /// Short-circuits immediately on the first common element.
 #[inline]
 pub fn has_intersection(a: &[NodeId], b: &[NodeId]) -> bool {
-    if a.is_empty() || b.is_empty() {
-        return false;
-    }
-    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-
-    if short[short.len() - 1] < long[0] || long[long.len() - 1] < short[0] {
-        return false;
-    }
-
-    if long.len() >= short.len().saturating_mul(GALLOP_RATIO_THRESHOLD) {
-        let mut pos = 0usize;
-        let long_len = long.len();
-        for &target in short {
-            pos = gallop_lower_bound(long, pos, target);
-            if pos >= long_len {
-                return false;
-            }
-            if long[pos] == target {
-                return true;
-            }
-        }
-        false
-    } else {
-        let mut i = 0usize;
-        let mut j = 0usize;
-        while i < short.len() && j < long.len() {
-            let x = short[i];
-            let y = long[j];
-            if x == y {
-                return true;
-            }
-            if x < y {
-                i += 1;
-            } else {
-                j += 1;
-            }
-        }
-        false
-    }
+    has_intersection_ord(a, b)
 }
 
-#[inline]
-fn intersect_count_merge(a: &[NodeId], b: &[NodeId]) -> usize {
-    let mut count = 0usize;
-    let mut i = 0usize;
-    let mut j = 0usize;
-    while i < a.len() && j < b.len() {
-        let x = a[i];
-        let y = b[j];
-        if x == y {
-            count += 1;
-            i += 1;
-            j += 1;
-        } else if x < y {
-            i += 1;
-        } else {
-            j += 1;
-        }
-    }
-    count
-}
+/// Sentinel value marking nodes outside an induced subgraph.
+const INDUCED_ABSENT: u32 = u32::MAX;
 
-#[inline]
-fn intersect_count_gallop(short: &[NodeId], long: &[NodeId]) -> usize {
-    let mut count = 0usize;
-    let mut pos = 0usize;
-    let long_len = long.len();
-    for &target in short {
-        pos = gallop_lower_bound(long, pos, target);
-        if pos >= long_len {
-            break;
+/// Validates `nodes` for an induced subgraph of an `n`-node square graph and builds a dense
+/// `old_id -> new_id` remap table alongside a flag indicating whether `nodes` is strictly ascending.
+fn build_induced_remap(n: usize, nodes: &[NodeId]) -> Result<(Vec<u32>, bool)> {
+    let mut remap = vec![INDUCED_ABSENT; n];
+    for (new_id, &old_id) in nodes.iter().enumerate() {
+        if (old_id as usize) >= n {
+            return Err(ScisciError::InvalidInput(format!(
+                "node {old_id} out of bounds for graph with {n} nodes"
+            )));
         }
-        if long[pos] == target {
-            count += 1;
-            pos += 1;
+        if remap[old_id as usize] != INDUCED_ABSENT {
+            return Err(ScisciError::InvalidInput(format!(
+                "duplicate node {old_id} in induced_subgraph"
+            )));
         }
+        remap[old_id as usize] = new_id as u32;
     }
-    count
-}
-
-/// Exponential (galloping) search finding the first index `>= start` where `slice[idx] >= target`.
-#[inline]
-fn gallop_lower_bound(slice: &[NodeId], start: usize, target: NodeId) -> usize {
-    let len = slice.len();
-    if start >= len || slice[start] >= target {
-        return start;
-    }
-    let mut step = 1usize;
-    let mut lo = start;
-    let mut hi = start + 1;
-    while hi < len && slice[hi] < target {
-        lo = hi;
-        step <<= 1;
-        hi = start.saturating_add(step).min(len);
-    }
-    // Binary search in `(lo, hi]` where `slice[lo] < target`.
-    let rel = slice[lo + 1..hi].partition_point(|&v| v < target);
-    lo + 1 + rel
+    let is_monotonic = nodes.windows(2).all(|w| w[0] < w[1]);
+    Ok((remap, is_monotonic))
 }
 
 /// Internal read-only adjacency view shared across graph algorithms.
@@ -308,54 +219,7 @@ impl CsrGraph {
         edges: &[(NodeId, NodeId)],
         drop_self_loops: bool,
     ) -> Result<Self> {
-        validate_dim(num_nodes, "num_nodes")?;
-        if num_nodes == 0 {
-            if !edges.is_empty() {
-                return Err(ScisciError::InvalidInput(
-                    "non-empty edge list with num_nodes == 0".to_string(),
-                ));
-            }
-            return Ok(Self::empty(0, 0));
-        }
-
-        let mut offsets = vec![0u64; num_nodes + 1];
-        for &(u, v) in edges {
-            if (u as usize) >= num_nodes || (v as usize) >= num_nodes {
-                return Err(ScisciError::InvalidInput(format!(
-                    "edge ({u}, {v}) out of bounds for num_nodes {num_nodes}"
-                )));
-            }
-            if drop_self_loops && u == v {
-                continue;
-            }
-            offsets[u as usize + 1] += 1;
-        }
-
-        for i in 1..=num_nodes {
-            offsets[i] += offsets[i - 1];
-        }
-
-        let total = offsets[num_nodes] as usize;
-        let mut flat_targets = vec![0u32; total];
-        let mut write_pos = offsets[..num_nodes].to_vec();
-
-        for &(u, v) in edges {
-            if drop_self_loops && u == v {
-                continue;
-            }
-            let pos = write_pos[u as usize] as usize;
-            flat_targets[pos] = v;
-            write_pos[u as usize] += 1;
-        }
-
-        sort_and_dedup_csr_rows(&mut offsets, &mut flat_targets);
-
-        Ok(Self {
-            num_rows: num_nodes,
-            num_cols: num_nodes,
-            offsets,
-            targets: flat_targets,
-        })
+        Self::from_edge_iter(num_nodes, num_nodes, edges.iter().copied(), drop_self_loops)
     }
 
     /// Constructs a rectangular `CsrGraph` from parallel row and column index slices.
@@ -366,9 +230,6 @@ impl CsrGraph {
         cols: &[NodeId],
         drop_self_loops: bool,
     ) -> Result<Self> {
-        validate_dim(num_rows, "num_rows")?;
-        validate_dim(num_cols, "num_cols")?;
-
         if rows.len() != cols.len() {
             return Err(ScisciError::InvalidInput(format!(
                 "rows length ({}) does not match cols length ({})",
@@ -376,18 +237,38 @@ impl CsrGraph {
                 cols.len()
             )));
         }
+        Self::from_edge_iter(
+            num_rows,
+            num_cols,
+            rows.iter().copied().zip(cols.iter().copied()),
+            drop_self_loops,
+        )
+    }
+
+    fn from_edge_iter<I>(
+        num_rows: usize,
+        num_cols: usize,
+        edges: I,
+        drop_self_loops: bool,
+    ) -> Result<Self>
+    where
+        I: ExactSizeIterator<Item = (NodeId, NodeId)> + Clone,
+    {
+        validate_dim(num_rows, "num_rows")?;
+        validate_dim(num_cols, "num_cols")?;
+
         if num_rows == 0 || num_cols == 0 {
-            if !rows.is_empty() {
+            if edges.len() > 0 {
                 return Err(ScisciError::InvalidInput(format!(
                     "non-empty edges ({}) for zero-dimension graph ({num_rows}x{num_cols})",
-                    rows.len()
+                    edges.len()
                 )));
             }
             return Ok(Self::empty(num_rows, num_cols));
         }
 
         let mut offsets = vec![0u64; num_rows + 1];
-        for (&r, &c) in rows.iter().zip(cols.iter()) {
+        for (r, c) in edges.clone() {
             if (r as usize) >= num_rows || (c as usize) >= num_cols {
                 return Err(ScisciError::InvalidInput(format!(
                     "edge ({r}, {c}) out of bounds for shape ({num_rows}, {num_cols})"
@@ -407,7 +288,7 @@ impl CsrGraph {
         let mut flat_targets = vec![0u32; total];
         let mut write_pos = offsets[..num_rows].to_vec();
 
-        for (&r, &c) in rows.iter().zip(cols.iter()) {
+        for (r, c) in edges {
             if drop_self_loops && r == c {
                 continue;
             }
@@ -671,23 +552,7 @@ impl CsrGraph {
             return Ok(CsrGraph::empty(0, 0));
         }
 
-        const ABSENT: u32 = u32::MAX;
-        let mut remap = vec![ABSENT; n];
-        for (new_id, &old_id) in nodes.iter().enumerate() {
-            if (old_id as usize) >= n {
-                return Err(ScisciError::InvalidInput(format!(
-                    "node {old_id} out of bounds for graph with {n} nodes"
-                )));
-            }
-            if remap[old_id as usize] != ABSENT {
-                return Err(ScisciError::InvalidInput(format!(
-                    "duplicate node {old_id} in induced_subgraph"
-                )));
-            }
-            remap[old_id as usize] = new_id as u32;
-        }
-
-        let is_monotonic = nodes.windows(2).all(|w| w[0] < w[1]);
+        let (remap, is_monotonic) = build_induced_remap(n, nodes)?;
         let mut offsets = Vec::with_capacity(sub_n + 1);
         offsets.push(0u64);
         let mut targets = Vec::new();
@@ -696,7 +561,7 @@ impl CsrGraph {
             let row_start = targets.len();
             for &old_v in self.neighbors(old_u) {
                 let mapped = remap[old_v as usize];
-                if mapped != ABSENT {
+                if mapped != INDUCED_ABSENT {
                     targets.push(mapped);
                 }
             }
@@ -1012,59 +877,7 @@ impl WeightedCsr {
         edges: &[(NodeId, NodeId, f64)],
         drop_self_loops: bool,
     ) -> Result<Self> {
-        validate_dim(num_nodes, "num_nodes")?;
-        if num_nodes == 0 {
-            if !edges.is_empty() {
-                return Err(ScisciError::InvalidInput(
-                    "non-empty weighted edge list with num_nodes == 0".to_string(),
-                ));
-            }
-            return Ok(Self::empty(0, 0));
-        }
-
-        let mut offsets = vec![0u64; num_nodes + 1];
-        for &(u, v, w) in edges {
-            if (u as usize) >= num_nodes || (v as usize) >= num_nodes {
-                return Err(ScisciError::InvalidInput(format!(
-                    "edge ({u}, {v}) out of bounds for num_nodes {num_nodes}"
-                )));
-            }
-            if !w.is_finite() {
-                return Err(ScisciError::InvalidInput(format!(
-                    "non-finite edge weight ({w}) at ({u}, {v})"
-                )));
-            }
-            if (drop_self_loops && u == v) || w == 0.0 {
-                continue;
-            }
-            offsets[u as usize + 1] += 1;
-        }
-
-        for i in 1..=num_nodes {
-            offsets[i] += offsets[i - 1];
-        }
-
-        let total = offsets[num_nodes] as usize;
-        let mut pairs = vec![(0u32, 0.0f64); total];
-        let mut write_pos = offsets[..num_nodes].to_vec();
-
-        for &(u, v, w) in edges {
-            if (drop_self_loops && u == v) || w == 0.0 {
-                continue;
-            }
-            let pos = write_pos[u as usize] as usize;
-            pairs[pos] = (v, w);
-            write_pos[u as usize] += 1;
-        }
-
-        let (flat_targets, flat_weights) = sort_and_sum_weighted_rows(&mut offsets, &mut pairs);
-        Ok(Self {
-            num_rows: num_nodes,
-            num_cols: num_nodes,
-            offsets,
-            targets: flat_targets,
-            weights: flat_weights,
-        })
+        Self::from_weighted_iter(num_nodes, num_nodes, edges.iter().copied(), drop_self_loops)
     }
 
     /// Constructs a rectangular `WeightedCsr` from parallel `(rows, cols, weights)` slices.
@@ -1079,9 +892,6 @@ impl WeightedCsr {
         weights: &[f64],
         drop_self_loops: bool,
     ) -> Result<Self> {
-        validate_dim(num_rows, "num_rows")?;
-        validate_dim(num_cols, "num_cols")?;
-
         if rows.len() != cols.len() || rows.len() != weights.len() {
             return Err(ScisciError::InvalidInput(format!(
                 "triplet slice lengths must match: rows={}, cols={}, weights={}",
@@ -1090,21 +900,39 @@ impl WeightedCsr {
                 weights.len()
             )));
         }
+        let iter = rows
+            .iter()
+            .copied()
+            .zip(cols.iter().copied())
+            .zip(weights.iter().copied())
+            .map(|((r, c), w)| (r, c, w));
+        Self::from_weighted_iter(num_rows, num_cols, iter, drop_self_loops)
+    }
+
+    fn from_weighted_iter<I>(
+        num_rows: usize,
+        num_cols: usize,
+        triplets: I,
+        drop_self_loops: bool,
+    ) -> Result<Self>
+    where
+        I: ExactSizeIterator<Item = (NodeId, NodeId, f64)> + Clone,
+    {
+        validate_dim(num_rows, "num_rows")?;
+        validate_dim(num_cols, "num_cols")?;
+
         if num_rows == 0 || num_cols == 0 {
-            if !rows.is_empty() {
+            if triplets.len() > 0 {
                 return Err(ScisciError::InvalidInput(format!(
                     "non-empty triplets ({}) for zero-dimension matrix ({num_rows}x{num_cols})",
-                    rows.len()
+                    triplets.len()
                 )));
             }
             return Ok(Self::empty(num_rows, num_cols));
         }
 
         let mut offsets = vec![0u64; num_rows + 1];
-        for i in 0..rows.len() {
-            let r = rows[i];
-            let c = cols[i];
-            let w = weights[i];
+        for (r, c, w) in triplets.clone() {
             if (r as usize) >= num_rows || (c as usize) >= num_cols {
                 return Err(ScisciError::InvalidInput(format!(
                     "triplet ({r}, {c}) out of bounds for shape ({num_rows}, {num_cols})"
@@ -1129,10 +957,7 @@ impl WeightedCsr {
         let mut pairs = vec![(0u32, 0.0f64); total];
         let mut write_pos = offsets[..num_rows].to_vec();
 
-        for i in 0..rows.len() {
-            let r = rows[i];
-            let c = cols[i];
-            let w = weights[i];
+        for (r, c, w) in triplets {
             if (drop_self_loops && r == c) || w == 0.0 {
                 continue;
             }
@@ -1336,74 +1161,19 @@ impl WeightedCsr {
         }
     }
 
-    /// Filters edges by weight threshold `tau` in a single $O(\text{nnz})$ compaction pass.
-    ///
-    /// - When `inclusive == false`: retains entries strictly satisfying `w > tau`.
-    /// - When `inclusive == true`: retains entries satisfying `w >= tau`.
-    pub fn threshold_network(&self, tau: f64, inclusive: bool) -> WeightedCsr {
+    /// Filters entries in a single $O(\text{nnz})$ compaction pass, keeping entries where
+    /// `keep(row, col, weight)` returns `true`.
+    #[inline]
+    fn filter_entries(
+        &self,
+        prealloc_nnz: bool,
+        keep: impl Fn(NodeId, NodeId, f64) -> bool,
+    ) -> WeightedCsr {
         let mut new_offsets = Vec::with_capacity(self.num_rows + 1);
         new_offsets.push(0u64);
-        let mut new_targets = Vec::new();
-        let mut new_weights = Vec::new();
-
-        for u in 0..self.num_rows {
-            let start = self.offsets[u] as usize;
-            let end = self.offsets[u + 1] as usize;
-            for idx in start..end {
-                let w = self.weights[idx];
-                let keep = if inclusive { w >= tau } else { w > tau };
-                if keep {
-                    new_targets.push(self.targets[idx]);
-                    new_weights.push(w);
-                }
-            }
-            new_offsets.push(new_targets.len() as u64);
-        }
-
-        WeightedCsr {
-            num_rows: self.num_rows,
-            num_cols: self.num_cols,
-            offsets: new_offsets,
-            targets: new_targets,
-            weights: new_weights,
-        }
-    }
-
-    /// Removes any explicitly stored zero-weight entries.
-    pub fn eliminate_zeros(&self) -> WeightedCsr {
-        let mut new_offsets = Vec::with_capacity(self.num_rows + 1);
-        new_offsets.push(0u64);
-        let mut new_targets = Vec::with_capacity(self.targets.len());
-        let mut new_weights = Vec::with_capacity(self.weights.len());
-
-        for u in 0..self.num_rows {
-            let start = self.offsets[u] as usize;
-            let end = self.offsets[u + 1] as usize;
-            for idx in start..end {
-                let w = self.weights[idx];
-                if w != 0.0 {
-                    new_targets.push(self.targets[idx]);
-                    new_weights.push(w);
-                }
-            }
-            new_offsets.push(new_targets.len() as u64);
-        }
-
-        WeightedCsr {
-            num_rows: self.num_rows,
-            num_cols: self.num_cols,
-            offsets: new_offsets,
-            targets: new_targets,
-            weights: new_weights,
-        }
-    }
-
-    /// Returns a copy with all diagonal self-loop entries `(u, u)` removed.
-    pub fn remove_diagonal(&self) -> WeightedCsr {
-        let mut new_offsets = Vec::with_capacity(self.num_rows + 1);
-        new_offsets.push(0u64);
-        let mut new_targets = Vec::with_capacity(self.targets.len());
-        let mut new_weights = Vec::with_capacity(self.weights.len());
+        let cap = if prealloc_nnz { self.targets.len() } else { 0 };
+        let mut new_targets = Vec::with_capacity(cap);
+        let mut new_weights = Vec::with_capacity(cap);
 
         for u in 0..self.num_rows {
             let u_id = u as NodeId;
@@ -1411,9 +1181,10 @@ impl WeightedCsr {
             let end = self.offsets[u + 1] as usize;
             for idx in start..end {
                 let t = self.targets[idx];
-                if t != u_id {
+                let w = self.weights[idx];
+                if keep(u_id, t, w) {
                     new_targets.push(t);
-                    new_weights.push(self.weights[idx]);
+                    new_weights.push(w);
                 }
             }
             new_offsets.push(new_targets.len() as u64);
@@ -1426,6 +1197,92 @@ impl WeightedCsr {
             targets: new_targets,
             weights: new_weights,
         }
+    }
+
+    /// Maps/filters rows into a new [`WeightedCsr`], parallelizing across row chunks when
+    /// `self.nnz() >= par_nnz_threshold`.
+    ///
+    /// `row_fn(row_idx, &mut out_targets, &mut out_weights)` must emit strictly increasing column
+    /// targets with finite weights and return the number of emitted entries for `row_idx`.
+    pub(crate) fn par_map_rows<F>(
+        &self,
+        par_nnz_threshold: usize,
+        prealloc_seq: bool,
+        row_fn: F,
+    ) -> Result<WeightedCsr>
+    where
+        F: Fn(usize, &mut Vec<NodeId>, &mut Vec<f64>) -> u64 + Sync,
+    {
+        let num_rows = self.num_rows;
+        let num_cols = self.num_cols;
+        if num_rows == 0 || num_cols == 0 || self.nnz() == 0 {
+            return Ok(WeightedCsr::empty(num_rows, num_cols));
+        }
+
+        if self.nnz() < par_nnz_threshold {
+            let mut offsets = Vec::with_capacity(num_rows + 1);
+            offsets.push(0u64);
+            let cap = if prealloc_seq { self.nnz() } else { 0 };
+            let mut targets = Vec::with_capacity(cap);
+            let mut weights = Vec::with_capacity(cap);
+            for u in 0..num_rows {
+                let _ = row_fn(u, &mut targets, &mut weights);
+                offsets.push(targets.len() as u64);
+            }
+            return WeightedCsr::from_raw_parts(num_rows, num_cols, offsets, targets, weights);
+        }
+
+        let num_chunks = (rayon::current_num_threads() * 4).clamp(1, num_rows);
+        let rows_per_chunk = num_rows.div_ceil(num_chunks);
+        let chunks: Vec<(Vec<u64>, Vec<NodeId>, Vec<f64>)> = (0..num_chunks)
+            .into_par_iter()
+            .map(|chunk_idx| {
+                let start = chunk_idx * rows_per_chunk;
+                let end = ((chunk_idx + 1) * rows_per_chunk).min(num_rows);
+                let mut row_lens = Vec::with_capacity(end.saturating_sub(start));
+                let mut t = Vec::new();
+                let mut w = Vec::new();
+                for u in start..end {
+                    row_lens.push(row_fn(u, &mut t, &mut w));
+                }
+                (row_lens, t, w)
+            })
+            .collect();
+
+        let total_nnz: usize = chunks.iter().map(|c| c.1.len()).sum();
+        let mut offsets = Vec::with_capacity(num_rows + 1);
+        offsets.push(0u64);
+        let mut targets = Vec::with_capacity(total_nnz);
+        let mut weights = Vec::with_capacity(total_nnz);
+        let mut acc = 0u64;
+        for (lens, t, w) in chunks {
+            for len in lens {
+                acc += len;
+                offsets.push(acc);
+            }
+            targets.extend_from_slice(&t);
+            weights.extend_from_slice(&w);
+        }
+
+        WeightedCsr::from_raw_parts(num_rows, num_cols, offsets, targets, weights)
+    }
+
+    /// Filters edges by weight threshold `tau` in a single $O(\text{nnz})$ compaction pass.
+    ///
+    /// - When `inclusive == false`: retains entries strictly satisfying `w > tau`.
+    /// - When `inclusive == true`: retains entries satisfying `w >= tau`.
+    pub fn threshold_network(&self, tau: f64, inclusive: bool) -> WeightedCsr {
+        self.filter_entries(false, |_, _, w| if inclusive { w >= tau } else { w > tau })
+    }
+
+    /// Removes any explicitly stored zero-weight entries.
+    pub fn eliminate_zeros(&self) -> WeightedCsr {
+        self.filter_entries(true, |_, _, w| w != 0.0)
+    }
+
+    /// Returns a copy with all diagonal self-loop entries `(u, u)` removed.
+    pub fn remove_diagonal(&self) -> WeightedCsr {
+        self.filter_entries(true, |u, t, _| t != u)
     }
 
     /// Returns the unweighted topological structure as a [`CsrGraph`], discarding weights.
@@ -1537,23 +1394,7 @@ impl WeightedCsr {
             return Ok(WeightedCsr::empty(0, 0));
         }
 
-        const ABSENT: u32 = u32::MAX;
-        let mut remap = vec![ABSENT; n];
-        for (new_id, &old_id) in nodes.iter().enumerate() {
-            if (old_id as usize) >= n {
-                return Err(ScisciError::InvalidInput(format!(
-                    "node {old_id} out of bounds for graph with {n} nodes"
-                )));
-            }
-            if remap[old_id as usize] != ABSENT {
-                return Err(ScisciError::InvalidInput(format!(
-                    "duplicate node {old_id} in induced_subgraph"
-                )));
-            }
-            remap[old_id as usize] = new_id as u32;
-        }
-
-        let is_monotonic = nodes.windows(2).all(|w| w[0] < w[1]);
+        let (remap, is_monotonic) = build_induced_remap(n, nodes)?;
         let mut offsets = Vec::with_capacity(sub_n + 1);
         offsets.push(0u64);
         let mut targets = Vec::new();
@@ -1564,7 +1405,7 @@ impl WeightedCsr {
             if is_monotonic {
                 for (old_v, w) in self.row_entries(old_u) {
                     let mapped = remap[old_v as usize];
-                    if mapped != ABSENT {
+                    if mapped != INDUCED_ABSENT {
                         targets.push(mapped);
                         weights.push(w);
                     }
@@ -1573,7 +1414,7 @@ impl WeightedCsr {
                 row_scratch.clear();
                 for (old_v, w) in self.row_entries(old_u) {
                     let mapped = remap[old_v as usize];
-                    if mapped != ABSENT {
+                    if mapped != INDUCED_ABSENT {
                         row_scratch.push((mapped, w));
                     }
                 }
@@ -2017,8 +1858,8 @@ mod tests {
         assert_eq!(intersect_count(&a, &c), 7);
         assert_eq!(intersect_count(&c, &a), 7);
         assert_eq!(
-            intersect_count_merge(&a, &c),
-            intersect_count_gallop(&a, &c)
+            crate::internal::sorted::intersect_count_merge_ord(&a, &c),
+            crate::internal::sorted::intersect_count_gallop_ord(&a, &c)
         );
         assert!(has_intersection(&a, &b));
         assert!(has_intersection(&a, &c));

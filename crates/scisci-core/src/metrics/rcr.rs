@@ -13,6 +13,11 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::{CsrGraph, MISSING_YEAR};
+use crate::internal::scratch::{
+    next_gen, reset_set, resolve_focus_nodes, validate_pub_years_opt,
+    validate_square_citation_graphs,
+};
+use crate::internal::stats::median_in_place;
 use crate::{NodeId, Result, ScisciError};
 
 /// Maximum graph node count for which per-thread dense generation-stamped marker arrays
@@ -146,6 +151,76 @@ enum CociteTracker {
     Hash { seen: FxHashSet<NodeId> },
 }
 
+#[inline]
+fn eval_cocite_neighborhood(
+    p: NodeId,
+    out_refs: &CsrGraph,
+    in_cites: &CsrGraph,
+    paper_jcr: &[f64],
+    pub_years: Option<&[i16]>,
+    config: &FcrConfig,
+    mut mark_new: impl FnMut(NodeId) -> bool,
+) -> (f64, u32, u32, u64) {
+    let mut citing_count = 0u32;
+    let mut cocited_count = 0u32;
+    let mut incidences = 0u64;
+    let mut sum = 0.0f64;
+    let mut comp = 0.0f64;
+
+    let max_year = config.max_citing_year;
+    let weighted_freq = config.weighting == CocitationWeighting::Frequency;
+    let include_focal = config.include_focal_paper;
+
+    for &u in in_cites.neighbors(p) {
+        if u == p {
+            continue;
+        }
+        if let (Some(max_y), Some(years)) = (max_year, pub_years) {
+            let yu = years[u as usize];
+            if yu == MISSING_YEAR || yu > max_y {
+                continue;
+            }
+        }
+        citing_count += 1;
+        for &q in out_refs.neighbors(u) {
+            if q == u || (!include_focal && q == p) {
+                continue;
+            }
+            let rate = paper_jcr[q as usize];
+            if rate.is_nan() {
+                continue;
+            }
+            incidences += 1;
+            if mark_new(q) {
+                cocited_count += 1;
+                neumaier_add(&mut sum, &mut comp, rate);
+            } else if weighted_freq {
+                neumaier_add(&mut sum, &mut comp, rate);
+            }
+        }
+    }
+
+    let total = sum + comp;
+    let fcr = if cocited_count > 0 {
+        if weighted_freq {
+            total / (incidences as f64)
+        } else {
+            total / (cocited_count as f64)
+        }
+    } else if config.fallback_own_jcr {
+        let own = paper_jcr[p as usize];
+        if own.is_nan() {
+            f64::NAN
+        } else {
+            own
+        }
+    } else {
+        f64::NAN
+    };
+
+    (fcr, citing_count, cocited_count, incidences)
+}
+
 impl CociteTracker {
     fn new(num_nodes: usize) -> Self {
         if num_nodes <= DENSE_MARKER_MAX_NODES {
@@ -170,115 +245,26 @@ impl CociteTracker {
         pub_years: Option<&[i16]>,
         config: &FcrConfig,
     ) -> (f64, u32, u32, u64) {
-        let mut citing_count = 0u32;
-        let mut cocited_count = 0u32;
-        let mut incidences = 0u64;
-        let mut sum = 0.0f64;
-        let mut comp = 0.0f64;
-
-        let max_year = config.max_citing_year;
-        let weighted_freq = config.weighting == CocitationWeighting::Frequency;
-        let include_focal = config.include_focal_paper;
-
         match self {
             Self::Dense { stamp, gen } => {
-                let next_gen = gen.wrapping_add(1);
-                if next_gen == 0 {
-                    stamp.fill(0);
-                    *gen = 1;
-                } else {
-                    *gen = next_gen;
-                }
-                let g = *gen;
-
-                for &u in in_cites.neighbors(p) {
-                    if u == p {
-                        continue;
+                let g = next_gen(stamp, gen);
+                eval_cocite_neighborhood(p, out_refs, in_cites, paper_jcr, pub_years, config, |q| {
+                    let slot = &mut stamp[q as usize];
+                    if *slot != g {
+                        *slot = g;
+                        true
+                    } else {
+                        false
                     }
-                    if let (Some(max_y), Some(years)) = (max_year, pub_years) {
-                        let yu = years[u as usize];
-                        if yu == MISSING_YEAR || yu > max_y {
-                            continue;
-                        }
-                    }
-                    citing_count += 1;
-                    for &q in out_refs.neighbors(u) {
-                        if q == u || (!include_focal && q == p) {
-                            continue;
-                        }
-                        let rate = paper_jcr[q as usize];
-                        if rate.is_nan() {
-                            continue;
-                        }
-                        incidences += 1;
-                        let slot = &mut stamp[q as usize];
-                        if *slot != g {
-                            *slot = g;
-                            cocited_count += 1;
-                            neumaier_add(&mut sum, &mut comp, rate);
-                        } else if weighted_freq {
-                            neumaier_add(&mut sum, &mut comp, rate);
-                        }
-                    }
-                }
+                })
             }
             Self::Hash { seen } => {
-                if seen.capacity() > 65_536 {
-                    *seen = FxHashSet::default();
-                } else {
-                    seen.clear();
-                }
-
-                for &u in in_cites.neighbors(p) {
-                    if u == p {
-                        continue;
-                    }
-                    if let (Some(max_y), Some(years)) = (max_year, pub_years) {
-                        let yu = years[u as usize];
-                        if yu == MISSING_YEAR || yu > max_y {
-                            continue;
-                        }
-                    }
-                    citing_count += 1;
-                    for &q in out_refs.neighbors(u) {
-                        if q == u || (!include_focal && q == p) {
-                            continue;
-                        }
-                        let rate = paper_jcr[q as usize];
-                        if rate.is_nan() {
-                            continue;
-                        }
-                        incidences += 1;
-                        if seen.insert(q) {
-                            cocited_count += 1;
-                            neumaier_add(&mut sum, &mut comp, rate);
-                        } else if weighted_freq {
-                            neumaier_add(&mut sum, &mut comp, rate);
-                        }
-                    }
-                }
+                reset_set(seen);
+                eval_cocite_neighborhood(p, out_refs, in_cites, paper_jcr, pub_years, config, |q| {
+                    seen.insert(q)
+                })
             }
         }
-
-        let total = sum + comp;
-        let fcr = if cocited_count > 0 {
-            if weighted_freq {
-                total / (incidences as f64)
-            } else {
-                total / (cocited_count as f64)
-            }
-        } else if config.fallback_own_jcr {
-            let own = paper_jcr[p as usize];
-            if own.is_nan() {
-                f64::NAN
-            } else {
-                own
-            }
-        } else {
-            f64::NAN
-        };
-
-        (fcr, citing_count, cocited_count, incidences)
     }
 }
 
@@ -302,21 +288,7 @@ pub fn field_citation_rate(
     focus_papers: Option<&[NodeId]>,
     config: &FcrConfig,
 ) -> Result<FcrResult> {
-    if out_refs.num_rows() != out_refs.num_cols() {
-        return Err(ScisciError::InvalidInput(format!(
-            "out_refs must be square, got ({}, {})",
-            out_refs.num_rows(),
-            out_refs.num_cols()
-        )));
-    }
-    let n = out_refs.num_nodes();
-    if in_cites.num_rows() != n || in_cites.num_cols() != n {
-        return Err(ScisciError::InvalidInput(format!(
-            "in_cites shape ({}, {}) must match out_refs ({n}, {n})",
-            in_cites.num_rows(),
-            in_cites.num_cols()
-        )));
-    }
+    let n = validate_square_citation_graphs(out_refs, in_cites)?;
     if paper_jcr.len() != n {
         return Err(ScisciError::InvalidInput(format!(
             "paper_jcr length ({}) must equal num_nodes ({n})",
@@ -330,36 +302,14 @@ pub fn field_citation_rate(
             )));
         }
     }
-    match pub_years {
-        Some(years) => {
-            if years.len() != n {
-                return Err(ScisciError::InvalidInput(format!(
-                    "pub_years length ({}) must equal num_nodes ({n})",
-                    years.len()
-                )));
-            }
-        }
-        None if config.max_citing_year.is_some() => {
-            return Err(ScisciError::InvalidInput(
-                "pub_years is required when max_citing_year is configured".to_string(),
-            ));
-        }
-        None => {}
-    }
+    validate_pub_years_opt(
+        pub_years,
+        n,
+        config.max_citing_year.is_some(),
+        "pub_years is required when max_citing_year is configured",
+    )?;
 
-    let paper_ids: Vec<NodeId> = match focus_papers {
-        Some(ids) => {
-            for &id in ids {
-                if (id as usize) >= n {
-                    return Err(ScisciError::InvalidInput(format!(
-                        "focus paper {id} out of bounds for {n} papers"
-                    )));
-                }
-            }
-            ids.to_vec()
-        }
-        None => (0..n as NodeId).collect(),
-    };
+    let paper_ids = resolve_focus_nodes(focus_papers, n, "paper")?;
 
     let m = paper_ids.len();
     if m == 0 {
@@ -394,21 +344,23 @@ pub fn field_citation_rate(
             cocitation_incidences[idx] = inc;
         }
     } else {
-        let tuples: Vec<(f64, u32, u32, u64)> = paper_ids
+        paper_ids
             .par_iter()
-            .map_init(
+            .zip(fcr.par_iter_mut())
+            .zip(citing_count.par_iter_mut())
+            .zip(cocited_count.par_iter_mut())
+            .zip(cocitation_incidences.par_iter_mut())
+            .for_each_init(
                 || CociteTracker::new(n),
-                |tracker, &p| {
-                    tracker.evaluate_paper(p, out_refs, in_cites, paper_jcr, pub_years, config)
+                |tracker, ((((&p, fcr_s), cc_s), co_s), inc_s)| {
+                    let (rate, cc, co, inc) =
+                        tracker.evaluate_paper(p, out_refs, in_cites, paper_jcr, pub_years, config);
+                    *fcr_s = rate;
+                    *cc_s = cc;
+                    *co_s = co;
+                    *inc_s = inc;
                 },
-            )
-            .collect();
-        for (idx, (rate, cc, co, inc)) in tuples.into_iter().enumerate() {
-            fcr[idx] = rate;
-            citing_count[idx] = cc;
-            cocited_count[idx] = co;
-            cocitation_incidences[idx] = inc;
-        }
+            );
     }
 
     Ok(FcrResult {
@@ -464,24 +416,6 @@ pub fn article_citation_rate(
             }
         })
         .collect())
-}
-
-/// Computes the exact median of a non-empty finite slice (mutating order in-place).
-fn median_in_place(vals: &mut [f64]) -> f64 {
-    debug_assert!(!vals.is_empty());
-    let n = vals.len();
-    let mid = n / 2;
-    vals.select_nth_unstable_by(mid, f64::total_cmp);
-    let hi = vals[mid];
-    if n % 2 == 1 {
-        hi
-    } else {
-        let lo = vals[..mid]
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max);
-        0.5 * (lo + hi)
-    }
 }
 
 /// Fits ordinary least squares `y = alpha + beta * x`. Returns `None` if `Var(x) == 0`.

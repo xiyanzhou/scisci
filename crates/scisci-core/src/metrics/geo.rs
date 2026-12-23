@@ -10,6 +10,7 @@
 use rayon::prelude::*;
 
 use crate::error::{Result, ScisciError};
+use crate::internal::stats::weighted_median;
 use crate::metrics::validate_offsets;
 
 /// IUGG / WGS-84 mean Earth radius $(2a + b) / 3$ in kilometers.
@@ -143,39 +144,6 @@ struct PaperGeoRow {
     is_remote: Option<bool>,
     unique_locations: u32,
     valid_points: u32,
-}
-
-/// Exact linear-interpolation median (`q = 0.50`) over sorted `(distance, multiplicity)` pairs.
-#[inline]
-fn weighted_median(sorted_pairs: &[(f64, u64)], total_count: u64) -> f64 {
-    debug_assert!(total_count >= 1);
-    if total_count == 1 {
-        return sorted_pairs[0].0;
-    }
-    let pos = 0.5 * ((total_count - 1) as f64);
-    let lo_rank = pos.floor() as u64;
-    let hi_rank = pos.ceil() as u64;
-    let frac = pos - (lo_rank as f64);
-
-    let mut cum: u64 = 0;
-    let mut v_lo = sorted_pairs[0].0;
-    let mut v_hi = sorted_pairs[sorted_pairs.len() - 1].0;
-    let mut found_lo = false;
-
-    for &(val, mult) in sorted_pairs {
-        let next_cum = cum + mult;
-        if !found_lo && lo_rank < next_cum {
-            v_lo = val;
-            found_lo = true;
-        }
-        if hi_rank < next_cum {
-            v_hi = val;
-            break;
-        }
-        cum = next_cum;
-    }
-
-    v_lo + frac * (v_hi - v_lo)
 }
 
 #[inline]

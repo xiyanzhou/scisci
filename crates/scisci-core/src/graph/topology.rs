@@ -19,13 +19,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rayon::prelude::*;
 
 use crate::graph::csr::{CsrGraph, WeightedCsr};
+use crate::internal::sorted::intersect_indexed_ord;
 use crate::{NodeId, Result, ScisciError};
 
 /// Minimum number of stored edges before Rayon parallelism is engaged.
 const PAR_EDGE_THRESHOLD: usize = 16_384;
-
-/// Minimum ratio `long.len() / short.len()` to switch from linear merge to galloping search.
-const GALLOP_RATIO_THRESHOLD: usize = 16;
 
 // ============================================================================
 // Public Result & Configuration Types
@@ -98,89 +96,6 @@ pub struct KCoreResult {
     pub core_numbers: Vec<u32>,
     /// Maximum core number (graph degeneracy $\max_v k_s(v)$); `0` for empty or edgeless graphs.
     pub max_core: u32,
-}
-
-// ============================================================================
-// Sorted-Slice Adaptive Intersection Helpers
-// ============================================================================
-
-/// Exponential (galloping) search returning the first index `>= start` where `slice[idx] >= target`.
-#[inline]
-fn gallop_lower_bound(slice: &[NodeId], start: usize, target: NodeId) -> usize {
-    let len = slice.len();
-    if start >= len || slice[start] >= target {
-        return start;
-    }
-    let mut step = 1usize;
-    let mut lo = start;
-    let mut hi = start + 1;
-    while hi < len && slice[hi] < target {
-        lo = hi;
-        step <<= 1;
-        hi = start.saturating_add(step).min(len);
-    }
-    let rel = slice[lo + 1..hi].partition_point(|&v| v < target);
-    lo + 1 + rel
-}
-
-/// Invokes `f(node, idx_a, idx_b)` for every common `NodeId` in strictly ascending slices `a` and `b`.
-///
-/// Automatically chooses between tight two-pointer merge and exponential galloping search.
-#[inline]
-fn intersect_indexed<F>(a: &[NodeId], b: &[NodeId], mut f: F)
-where
-    F: FnMut(NodeId, usize, usize),
-{
-    if a.is_empty() || b.is_empty() {
-        return;
-    }
-    if a[a.len() - 1] < b[0] || b[b.len() - 1] < a[0] {
-        return;
-    }
-
-    if b.len() >= a.len().saturating_mul(GALLOP_RATIO_THRESHOLD) {
-        let mut pos_b = 0usize;
-        let len_b = b.len();
-        for (idx_a, &target) in a.iter().enumerate() {
-            pos_b = gallop_lower_bound(b, pos_b, target);
-            if pos_b >= len_b {
-                break;
-            }
-            if b[pos_b] == target {
-                f(target, idx_a, pos_b);
-                pos_b += 1;
-            }
-        }
-    } else if a.len() >= b.len().saturating_mul(GALLOP_RATIO_THRESHOLD) {
-        let mut pos_a = 0usize;
-        let len_a = a.len();
-        for (idx_b, &target) in b.iter().enumerate() {
-            pos_a = gallop_lower_bound(a, pos_a, target);
-            if pos_a >= len_a {
-                break;
-            }
-            if a[pos_a] == target {
-                f(target, pos_a, idx_b);
-                pos_a += 1;
-            }
-        }
-    } else {
-        let mut i = 0usize;
-        let mut j = 0usize;
-        while i < a.len() && j < b.len() {
-            let x = a[i];
-            let y = b[j];
-            if x == y {
-                f(x, i, j);
-                i += 1;
-                j += 1;
-            } else if x < y {
-                i += 1;
-            } else {
-                j += 1;
-            }
-        }
-    }
 }
 
 // ============================================================================
@@ -278,7 +193,7 @@ pub fn structural_holes(graph: &WeightedCsr) -> Result<StructuralHolesResult> {
             let mut indirect_z = 0.0f64;
             let mut red_z = 0.0f64;
 
-            intersect_indexed(targets_i, targets_j, |q, pos_i, pos_j| {
+            intersect_indexed_ord(targets_i, targets_j, |q, pos_i, pos_j| {
                 let z_iq = weights_i[pos_i];
                 let z_jq = weights_j[pos_j];
                 // z is symmetric so z_qj == z_jq, hence p_qj = z_jq * inv_z_sum[q].
@@ -305,12 +220,17 @@ pub fn structural_holes(graph: &WeightedCsr) -> Result<StructuralHolesResult> {
     let mut efficiency = vec![0.0f64; n];
 
     if sym.nnz() >= PAR_EDGE_THRESHOLD {
-        let triples: Vec<(f64, f64, f64)> = (0..n).into_par_iter().map(eval_node).collect();
-        for (i, (c, e, eff)) in triples.into_iter().enumerate() {
-            constraint[i] = c;
-            effective_size[i] = e;
-            efficiency[i] = eff;
-        }
+        constraint
+            .par_iter_mut()
+            .zip(effective_size.par_iter_mut())
+            .zip(efficiency.par_iter_mut())
+            .enumerate()
+            .for_each(|(i, ((c_slot, e_slot), eff_slot))| {
+                let (c, e, eff) = eval_node(i);
+                *c_slot = c;
+                *e_slot = e;
+                *eff_slot = eff;
+            });
     } else {
         for i in 0..n {
             let (c, e, eff) = eval_node(i);
@@ -385,7 +305,7 @@ pub fn structural_holes_unweighted(graph: &CsrGraph) -> Result<StructuralHolesRe
             let nbrs_j = sym.neighbors(j);
             let mut indirect_inv_deg = 0.0f64;
             let mut common = 0u64;
-            intersect_indexed(nbrs_i, nbrs_j, |q, _, _| {
+            intersect_indexed_ord(nbrs_i, nbrs_j, |q, _, _| {
                 indirect_inv_deg += inv_deg[q as usize];
                 common += 1;
             });
@@ -406,12 +326,17 @@ pub fn structural_holes_unweighted(graph: &CsrGraph) -> Result<StructuralHolesRe
     let mut efficiency = vec![0.0f64; n];
 
     if sym.num_edges() >= PAR_EDGE_THRESHOLD {
-        let triples: Vec<(f64, f64, f64)> = (0..n).into_par_iter().map(eval_node).collect();
-        for (i, (c, e, eff)) in triples.into_iter().enumerate() {
-            constraint[i] = c;
-            effective_size[i] = e;
-            efficiency[i] = eff;
-        }
+        constraint
+            .par_iter_mut()
+            .zip(effective_size.par_iter_mut())
+            .zip(efficiency.par_iter_mut())
+            .enumerate()
+            .for_each(|(i, ((c_slot, e_slot), eff_slot))| {
+                let (c, e, eff) = eval_node(i);
+                *c_slot = c;
+                *e_slot = e;
+                *eff_slot = eff;
+            });
     } else {
         for i in 0..n {
             let (c, e, eff) = eval_node(i);
@@ -513,7 +438,7 @@ pub fn clustering_coefficient_with_config(
                 }
                 let out_v = &targets_ref[v_start..v_end];
                 let mut tri_uv = 0u64;
-                intersect_indexed(out_u, out_v, |w, _, _| {
+                intersect_indexed_ord(out_u, out_v, |w, _, _| {
                     atomic_tri[w as usize].fetch_add(1, Ordering::Relaxed);
                     tri_uv += 1;
                 });
@@ -547,7 +472,7 @@ pub fn clustering_coefficient_with_config(
                 }
                 let out_v = &dag_targets[v_start..v_end];
                 let mut tri_uv = 0u64;
-                intersect_indexed(out_u, out_v, |w, _, _| {
+                intersect_indexed_ord(out_u, out_v, |w, _, _| {
                     tri[w as usize] += 1;
                     tri_uv += 1;
                 });

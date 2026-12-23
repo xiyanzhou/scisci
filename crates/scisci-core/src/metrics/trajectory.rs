@@ -6,7 +6,7 @@
 //! - [`yearly_productivity_trajectory`]: Continuous 2-segment piecewise-linear breakpoint fitting
 //!   (Way, Morgan, Clauset & Larremore 2017 *PNAS*) via $O(1)$ prefix-sum closed-form least squares.
 
-use std::f64::consts::{FRAC_1_SQRT_2, FRAC_2_SQRT_PI, PI};
+use std::f64::consts::FRAC_1_SQRT_2;
 
 use rayon::prelude::*;
 
@@ -14,105 +14,35 @@ use crate::error::{Result, ScisciError};
 use crate::metrics::validate_offsets;
 
 // ============================================================================
-// High-precision special functions (pure Rust, zero external crates)
+// High-precision special functions (backed by libm)
 // ============================================================================
 
-/// High-precision complementary error function $\operatorname{erfc}(x)$ for $x \ge 0$
-/// using modified Lentz evaluation of Laplace's continued fraction (accurate to ~`1e-16` for
-/// $x \ge 2.0$).
-#[inline]
-fn erfc_cf_pos(x: f64) -> f64 {
-    if x >= 27.5 {
-        return 0.0;
-    }
-    // erfc(x) = exp(-x^2) / (sqrt(pi) * g), where
-    // g = x + (1/2) / (x + (2/2) / (x + (3/2) / (x + ...)))
-    const TINY: f64 = 1e-300;
-    let mut f = x;
-    let mut c = f;
-    let mut d = 0.0_f64;
-    for n in 1..=200 {
-        let a = 0.5 * (n as f64);
-        d = x + a * d;
-        if d.abs() < TINY {
-            d = TINY;
-        }
-        c = x + a / c;
-        if c.abs() < TINY {
-            c = TINY;
-        }
-        d = 1.0 / d;
-        let delta = c * d;
-        f *= delta;
-        if (delta - 1.0).abs() <= 1e-16 {
-            break;
-        }
-    }
-    let inv_sqrt_pi = 0.5 * FRAC_2_SQRT_PI;
-    (-x * x).exp() * inv_sqrt_pi / f
-}
-
-/// High-precision error function $\operatorname{erf}(x)$ for $|x| \le 2.0$ using Kummer's
-/// all-positive series (zero subtractive cancellation, accurate to ~`1e-16`).
-#[inline]
-fn erf_series_small(x: f64) -> f64 {
-    let x2 = x * x;
-    let two_x2 = 2.0 * x2;
-    let mut term = 1.0_f64;
-    let mut sum = 1.0_f64;
-    for n in 1..=100 {
-        term *= two_x2 / ((2 * n + 1) as f64);
-        sum += term;
-        if term <= sum * 1e-16 {
-            break;
-        }
-    }
-    FRAC_2_SQRT_PI * x * (-x2).exp() * sum
-}
+/// Compile-time $1 / \sqrt{2\pi}$.
+const INV_SQRT_2PI: f64 = 0.398_942_280_401_432_7;
 
 /// Standard error function $\operatorname{erf}(x)$ accurate to IEEE-754 `f64` precision.
 #[cfg(test)]
 #[inline]
 pub(crate) fn erf_f64(x: f64) -> f64 {
-    if x.is_nan() {
-        return f64::NAN;
-    }
-    let ax = x.abs();
-    let val = if ax <= 2.0 {
-        erf_series_small(ax)
-    } else {
-        1.0 - erfc_cf_pos(ax)
-    };
-    if x.is_sign_negative() {
-        -val
-    } else {
-        val
-    }
+    libm::erf(x)
 }
 
-/// Standard normal cumulative distribution function $\Phi(z) = \frac{1}{2}(1 + \operatorname{erf}(z / \sqrt{2}))$.
+/// Standard normal cumulative distribution function $\Phi(z) = \frac{1}{2}\operatorname{erfc}(-z / \sqrt{2})$.
 ///
-/// Uses `erfc` directly in the tails to preserve relative accuracy without catastrophic cancellation.
+/// Evaluates `libm::erfc` directly so the left tail preserves full relative accuracy without
+/// catastrophic cancellation.
 #[inline]
 pub(crate) fn norm_cdf(z: f64) -> f64 {
     if z.is_nan() {
         return f64::NAN;
     }
-    let u = z * FRAC_1_SQRT_2;
-    if u < -2.0 {
-        0.5 * erfc_cf_pos(-u)
-    } else if u > 2.0 {
-        1.0 - 0.5 * erfc_cf_pos(u)
-    } else {
-        0.5 * (1.0 + erf_series_small(u))
-    }
+    0.5 * libm::erfc(-z * FRAC_1_SQRT_2)
 }
 
 /// Standard normal probability density function $\phi(z) = \frac{1}{\sqrt{2\pi}} e^{-z^2 / 2}$.
 #[inline]
 fn norm_pdf(z: f64) -> f64 {
-    let inv_sqrt_2pi = 1.0 / (2.0 * PI).sqrt();
-    inv_sqrt_2pi * (-0.5 * z * z).exp()
+    INV_SQRT_2PI * (-0.5 * z * z).exp()
 }
 
 // ============================================================================
@@ -274,6 +204,10 @@ struct PartitionFit {
 struct DpScratch {
     dp: Vec<f64>,
     choice: Vec<DpChoice>,
+    best1_any_w: Vec<f64>,
+    best1_any_seg: Vec<(u32, u32)>,
+    best1_gap_w: Vec<f64>,
+    best1_gap_seg: Vec<(u32, u32)>,
 }
 
 /// Reusable DP buffers avoiding per-author allocations in batch mode.
@@ -283,10 +217,26 @@ struct HotStreakWorkspace {
     log_series: Vec<f64>,
     smoothed: Vec<f64>,
     p1: Vec<f64>,
-    p2: Vec<f64>,
+    inv_len: Vec<f64>,
     dp_scratch: DpScratch,
     sorted_z: Vec<f64>,
     candidates: Vec<f64>,
+    seen_bases: Vec<f64>,
+}
+
+/// Ensure `inv_len[l] == 1.0 / (l as f64)` for all `1 <= l <= m`.
+#[inline]
+fn ensure_inv_len(inv_len: &mut Vec<f64>, m: usize) {
+    if inv_len.len() <= m {
+        let old = inv_len.len();
+        inv_len.reserve(m + 1 - old);
+        if old == 0 {
+            inv_len.push(0.0);
+        }
+        for l in inv_len.len()..=m {
+            inv_len.push(1.0 / (l as f64));
+        }
+    }
 }
 
 /// Evaluate exact SSE for a candidate set of sorted disjoint inclusive intervals `segs`
@@ -297,6 +247,7 @@ struct HotStreakWorkspace {
 fn eval_partition_exact(
     m: usize,
     p1: &[f64],
+    inv_len: &[f64],
     total_sq: f64,
     segs: &[(usize, usize)],
     hot_only: bool,
@@ -309,24 +260,24 @@ fn eval_partition_exact(
         cov_n += len;
         let seg_sum = p1[e + 1] - p1[s];
         cov_sum += seg_sum;
-        seg_sq_reduction += (seg_sum * seg_sum) / (len as f64);
+        seg_sq_reduction += (seg_sum * seg_sum) * inv_len[len];
     }
     if cov_n >= m {
         return None;
     }
     let n0 = m - cov_n;
     let sum0 = p1[m] - cov_sum;
-    let mean0 = sum0 / (n0 as f64);
+    let mean0 = sum0 * inv_len[n0];
     if hot_only {
         for &(s, e) in segs {
             let len = e - s + 1;
-            let mean_j = (p1[e + 1] - p1[s]) / (len as f64);
+            let mean_j = (p1[e + 1] - p1[s]) * inv_len[len];
             if mean_j <= mean0 {
                 return None;
             }
         }
     }
-    let sse = (total_sq - (sum0 * sum0) / (n0 as f64) - seg_sq_reduction).max(0.0);
+    let sse = (total_sq - (sum0 * sum0) * inv_len[n0] - seg_sq_reduction).max(0.0);
     Some((sse, mean0))
 }
 
@@ -334,11 +285,12 @@ fn eval_partition_exact(
 fn solve_k1_exact(
     m: usize,
     p1: &[f64],
+    inv_len: &[f64],
     total_sq: f64,
     min_s: usize,
     hot_only: bool,
 ) -> Option<(f64, f64, (usize, usize))> {
-    if m < 3 || (min_s > 0 && m < 3) {
+    if m < 3 {
         return None;
     }
     let total_sum = p1[m];
@@ -348,21 +300,23 @@ fn solve_k1_exact(
     let mut found = false;
 
     for s in min_s..m.saturating_sub(1) {
+        let p1_s = p1[s];
         for e in (s + 1)..m {
             let len = e - s + 1;
             if len >= m {
                 continue; // must leave |S_0| >= 1
             }
-            let sum_seg = p1[e + 1] - p1[s];
+            let sum_seg = p1[e + 1] - p1_s;
             let n0 = m - len;
             let sum0 = total_sum - sum_seg;
-            let mean_seg = sum_seg / (len as f64);
-            let mean0 = sum0 / (n0 as f64);
+            let inv_l = inv_len[len];
+            let inv_n0 = inv_len[n0];
+            let mean_seg = sum_seg * inv_l;
+            let mean0 = sum0 * inv_n0;
             if hot_only && mean_seg <= mean0 {
                 continue;
             }
-            let sse = (total_sq - (sum0 * sum0) / (n0 as f64) - (sum_seg * sum_seg) / (len as f64))
-                .max(0.0);
+            let sse = (total_sq - (sum0 * sum0) * inv_n0 - (sum_seg * sum_seg) * inv_l).max(0.0);
             if sse < best_sse {
                 best_sse = sse;
                 best_base = mean0;
@@ -379,12 +333,152 @@ fn solve_k1_exact(
     }
 }
 
+/// Exact specialized $O(M^2)$ solver for $k = 2$ disjoint streaks at fixed shifted baseline `g0`.
+///
+/// Equivalent to [`solve_dp_fixed_gamma0`] with `k == 2`, avoiding `DpChoice` table writes and
+/// backtracking by maintaining prefix maxima `best1_any[t]` (any valid first streak in `0..=t`)
+/// and `best1_gap[t]` (any valid first streak in `0..=t` leaving at least one uncovered element
+/// in `0..=t`).
+fn solve_k2_fixed_gamma0(
+    m: usize,
+    p1: &[f64],
+    inv_len: &[f64],
+    g0: f64,
+    config: &HotStreakConfig,
+    scratch: &mut DpScratch,
+    out_segs: &mut Vec<(usize, usize)>,
+) -> bool {
+    out_segs.clear();
+    let min_s = usize::from(!config.allow_start_at_zero);
+    let hot_only = config.hot_only;
+    if m < min_s + 4 + usize::from(config.allow_start_at_zero) {
+        return false;
+    }
+
+    // First streak always ends at t <= m - 3 (since s2 <= m - 2 requires e1 <= s2 - 1 <= m - 3).
+    let max_e1 = m - 3;
+    let prefix_len = max_e1 + 1;
+    scratch.best1_any_w.clear();
+    scratch.best1_any_w.resize(prefix_len, f64::NEG_INFINITY);
+    scratch.best1_any_seg.clear();
+    scratch.best1_any_seg.resize(prefix_len, (0, 0));
+    scratch.best1_gap_w.clear();
+    scratch.best1_gap_w.resize(prefix_len, f64::NEG_INFINITY);
+    scratch.best1_gap_seg.clear();
+    scratch.best1_gap_seg.resize(prefix_len, (0, 0));
+
+    let any_w = &mut scratch.best1_any_w;
+    let any_seg = &mut scratch.best1_any_seg;
+    let gap_w = &mut scratch.best1_gap_w;
+    let gap_seg = &mut scratch.best1_gap_seg;
+
+    let mut cur_any_w = f64::NEG_INFINITY;
+    let mut cur_any_seg = (0_u32, 0_u32);
+    let mut cur_gap_w = f64::NEG_INFINITY;
+    let mut cur_gap_seg = (0_u32, 0_u32);
+
+    for t in (min_s + 1)..=max_e1 {
+        // Skipping position t turns any valid streak in 0..=(t - 1) into a gapped prefix for 0..=t.
+        if cur_any_w > cur_gap_w {
+            cur_gap_w = cur_any_w;
+            cur_gap_seg = cur_any_seg;
+        }
+
+        let p1_t1 = p1[t + 1];
+        let t_u32 = t as u32;
+        for (s1, &p1_s1) in p1.iter().enumerate().take(t).skip(min_s) {
+            let len = t + 1 - s1;
+            let mean = (p1_t1 - p1_s1) * inv_len[len];
+            if hot_only && mean <= g0 {
+                continue;
+            }
+            let diff = mean - g0;
+            let w = (len as f64) * diff * diff;
+            if w > cur_any_w {
+                cur_any_w = w;
+                cur_any_seg = (s1 as u32, t_u32);
+            }
+            if s1 > 0 && w > cur_gap_w {
+                cur_gap_w = w;
+                cur_gap_seg = (s1 as u32, t_u32);
+            }
+        }
+        any_w[t] = cur_any_w;
+        any_seg[t] = cur_any_seg;
+        gap_w[t] = cur_gap_w;
+        gap_seg[t] = cur_gap_seg;
+    }
+
+    let mut best_total = f64::NEG_INFINITY;
+    let mut best_pair = ((0_u32, 0_u32), (0_u32, 0_u32));
+
+    let last_idx = m - 1;
+    let p1_m = p1[m];
+    for s2 in (min_s + 2)..last_idx {
+        let w1_any = any_w[s2 - 1];
+        if !w1_any.is_finite() {
+            continue;
+        }
+        let p1_s2 = p1[s2];
+        let s2_u32 = s2 as u32;
+
+        // Interior endings e2 < m - 1 automatically leave index m - 1 uncovered.
+        let mut best_w2_int = f64::NEG_INFINITY;
+        let mut best_e2_int = 0_u32;
+        for e2 in (s2 + 1)..last_idx {
+            let len = e2 + 1 - s2;
+            let mean = (p1[e2 + 1] - p1_s2) * inv_len[len];
+            if hot_only && mean <= g0 {
+                continue;
+            }
+            let diff = mean - g0;
+            let w2 = (len as f64) * diff * diff;
+            if w2 > best_w2_int {
+                best_w2_int = w2;
+                best_e2_int = e2 as u32;
+            }
+        }
+        if best_w2_int.is_finite() {
+            let cand = w1_any + best_w2_int;
+            if cand > best_total {
+                best_total = cand;
+                best_pair = (any_seg[s2 - 1], (s2_u32, best_e2_int));
+            }
+        }
+
+        // Terminal ending e2 == m - 1 requires an uncovered element inside 0..=(s2 - 1).
+        let w1_gap = gap_w[s2 - 1];
+        if w1_gap.is_finite() {
+            let len = m - s2;
+            let mean = (p1_m - p1_s2) * inv_len[len];
+            if !hot_only || mean > g0 {
+                let diff = mean - g0;
+                let w2 = (len as f64) * diff * diff;
+                let cand = w1_gap + w2;
+                if cand > best_total {
+                    best_total = cand;
+                    best_pair = (gap_seg[s2 - 1], (s2_u32, last_idx as u32));
+                }
+            }
+        }
+    }
+
+    if !best_total.is_finite() {
+        return false;
+    }
+    out_segs.push((best_pair.0 .0 as usize, best_pair.0 .1 as usize));
+    out_segs.push((best_pair.1 .0 as usize, best_pair.1 .1 as usize));
+    true
+}
+
 /// Run exact $O(k M^2)$ 1D DP for fixed shifted baseline `g0`, tracking $|S_0| \ge 1$ via a 1-bit
 /// gap flag (`g = 0`: prefix `0..=t` completely covered; `g = 1`: at least one uncovered element).
+#[allow(clippy::too_many_arguments)]
 fn solve_dp_fixed_gamma0(
     m: usize,
     k: usize,
     p1: &[f64],
+    inv_len: &[f64],
     g0: f64,
     config: &HotStreakConfig,
     scratch: &mut DpScratch,
@@ -437,14 +531,15 @@ fn solve_dp_fixed_gamma0(
             if t <= s_start {
                 continue;
             }
-            for s in s_start..t {
-                let len = (t - s + 1) as f64;
-                let mean_se = (p1[t + 1] - p1[s]) / len;
+            let p1_t1 = p1[t + 1];
+            for (s, &p1_s) in p1.iter().enumerate().take(t).skip(s_start) {
+                let len_us = t + 1 - s;
+                let mean_se = (p1_t1 - p1_s) * inv_len[len_us];
                 if hot_only && mean_se <= g0 {
                     continue;
                 }
                 let diff = mean_se - g0;
-                let w = len * diff * diff;
+                let w = (len_us as f64) * diff * diff;
 
                 if s == 0 {
                     if j == 1 && w > dp[cur_idx] {
@@ -515,6 +610,26 @@ fn solve_dp_fixed_gamma0(
     out_segs.len() == k
 }
 
+/// Dispatch fixed-baseline DP to the specialized `k == 2` solver or general `k >= 3` DP.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn solve_fixed_gamma0(
+    m: usize,
+    k: usize,
+    p1: &[f64],
+    inv_len: &[f64],
+    g0: f64,
+    config: &HotStreakConfig,
+    scratch: &mut DpScratch,
+    out_segs: &mut Vec<(usize, usize)>,
+) -> bool {
+    if k == 2 {
+        solve_k2_fixed_gamma0(m, p1, inv_len, g0, config, scratch, out_segs)
+    } else {
+        solve_dp_fixed_gamma0(m, k, p1, inv_len, g0, config, scratch, out_segs)
+    }
+}
+
 /// Solve optimal $k \ge 2$ disjoint streaks with shared baseline $\gamma_0$ via parametric DP
 /// over a combined uniform + quantile grid with adaptive breakpoint subdivision and fixed-point
 /// alternating refinement ($\gamma_0 \leftarrow \bar{y}_{S_0}$).
@@ -531,6 +646,8 @@ fn solve_k_general(
     if m < min_required {
         return None;
     }
+
+    ensure_inv_len(&mut ws.inv_len, m);
 
     // Build sorted centered values to determine [z_min, z_max] and quantile seeds.
     ws.sorted_z.clear();
@@ -576,28 +693,36 @@ fn solve_k_general(
     let mut prev_grid_segs: Vec<(usize, usize)> = Vec::new();
     let mut prev_g0 = f64::NAN;
     let mut midpoints: Vec<f64> = Vec::new();
+    ws.seen_bases.clear();
 
-    // Clone candidate slice to avoid overlapping borrows with `ws`.
-    let initial_grid = ws.candidates.clone();
+    let p1 = &ws.p1;
+    let inv_len = &ws.inv_len;
+    let dp_scratch = &mut ws.dp_scratch;
+    let seen_bases = &mut ws.seen_bases;
 
-    let eval_and_refine = |start_g0: f64,
-                           ws: &mut HotStreakWorkspace,
-                           seg_buf: &mut Vec<(usize, usize)>,
-                           best_sse: &mut f64,
-                           best_base: &mut f64,
-                           best_segs: &mut Vec<(usize, usize)>|
+    let mut eval_and_refine = |start_g0: f64,
+                               skip_if_same_as: Option<&[(usize, usize)]>,
+                               seg_buf: &mut Vec<(usize, usize)>,
+                               best_sse: &mut f64,
+                               best_base: &mut f64,
+                               best_segs: &mut Vec<(usize, usize)>|
      -> Option<Vec<(usize, usize)>> {
         let mut g0 = start_g0;
         let mut initial_partition: Option<Vec<(usize, usize)>> = None;
         for iter in 0..8 {
-            if !solve_dp_fixed_gamma0(m, k, &ws.p1, g0, config, &mut ws.dp_scratch, seg_buf) {
+            if !solve_fixed_gamma0(m, k, p1, inv_len, g0, config, dp_scratch, seg_buf) {
                 break;
             }
             if iter == 0 {
+                if let Some(prev_p) = skip_if_same_as {
+                    if seg_buf.as_slice() == prev_p {
+                        return Some(prev_p.to_vec());
+                    }
+                }
                 initial_partition = Some(seg_buf.clone());
             }
-            if let Some((sse, true_base)) =
-                eval_partition_exact(m, &ws.p1, total_sq, seg_buf, config.hot_only)
+            let next_g0 = if let Some((sse, true_base)) =
+                eval_partition_exact(m, p1, inv_len, total_sq, seg_buf, config.hot_only)
             {
                 if sse < *best_sse {
                     *best_sse = sse;
@@ -608,33 +733,41 @@ fn solve_k_general(
                 if (true_base - g0).abs() <= 1e-12 {
                     break;
                 }
-                g0 = true_base;
+                true_base
             } else {
                 // When hot_only filtered out an off-target trial partition, still try its baseline once.
                 let mut cov_n = 0_usize;
                 let mut cov_sum = 0.0_f64;
                 for &(s, e) in seg_buf.iter() {
                     cov_n += e - s + 1;
-                    cov_sum += ws.p1[e + 1] - ws.p1[s];
+                    cov_sum += p1[e + 1] - p1[s];
                 }
                 if cov_n < m {
-                    let next_g0 = (ws.p1[m] - cov_sum) / ((m - cov_n) as f64);
-                    if (next_g0 - g0).abs() <= 1e-12 {
+                    let cand_g0 = (p1[m] - cov_sum) * inv_len[m - cov_n];
+                    if (cand_g0 - g0).abs() <= 1e-12 {
                         break;
                     }
-                    g0 = next_g0;
+                    cand_g0
                 } else {
                     break;
                 }
+            };
+            // Deduplicate fixed-point refinement chains: a baseline already solved in this
+            // call produces the exact same DP partition and fixed-point trajectory.
+            if seen_bases.iter().any(|&b| (b - next_g0).abs() <= 1e-12) {
+                break;
             }
+            seen_bases.push(next_g0);
+            g0 = next_g0;
         }
         initial_partition
     };
 
-    for &g0 in &initial_grid {
+    for &g0 in &ws.candidates {
+        let prev_ref = (!prev_grid_segs.is_empty()).then_some(prev_grid_segs.as_slice());
         let part = eval_and_refine(
             g0,
-            ws,
+            prev_ref,
             &mut seg_buf,
             &mut best_sse,
             &mut best_base,
@@ -653,7 +786,7 @@ fn solve_k_general(
     for &mid in &midpoints {
         let _ = eval_and_refine(
             mid,
-            ws,
+            None,
             &mut seg_buf,
             &mut best_sse,
             &mut best_base,
@@ -718,23 +851,19 @@ fn solve_hotstreak_from_log_series(
     }
 
     // Center smoothed series around its mean to eliminate catastrophic cancellation in prefix sums.
-    let mean_y = ws.smoothed.iter().sum::<f64>() / (m as f64);
+    ensure_inv_len(&mut ws.inv_len, m);
+    let mean_y = ws.smoothed.iter().sum::<f64>() * ws.inv_len[m];
     ws.p1.clear();
     ws.p1.reserve(m + 1);
-    ws.p2.clear();
-    ws.p2.reserve(m + 1);
     ws.p1.push(0.0);
-    ws.p2.push(0.0);
     let mut s1 = 0.0_f64;
-    let mut s2 = 0.0_f64;
+    let mut total_sq = 0.0_f64;
     for &y in &ws.smoothed {
         let z = y - mean_y;
         s1 += z;
-        s2 += z * z;
+        total_sq += z * z;
         ws.p1.push(s1);
-        ws.p2.push(s2);
     }
-    let total_sq = s2;
 
     // k = 0 solution (constant baseline over all M points).
     let sse0 = total_sq.max(0.0);
@@ -750,13 +879,13 @@ fn solve_hotstreak_from_log_series(
 
     for k in 1..=config.max_k {
         let cand = if k == 1 {
-            solve_k1_exact(m, &ws.p1, total_sq, min_s, config.hot_only).map(|(sse, base, seg)| {
-                PartitionFit {
+            solve_k1_exact(m, &ws.p1, &ws.inv_len, total_sq, min_s, config.hot_only).map(
+                |(sse, base, seg)| PartitionFit {
                     sse,
                     baseline: base,
                     segments: vec![seg],
-                }
-            })
+                },
+            )
         } else {
             solve_k_general(m, k as usize, total_sq, prev_base_hint, config, ws)
         };
@@ -780,8 +909,7 @@ fn solve_hotstreak_from_log_series(
     let streaks = best_segs
         .into_iter()
         .map(|(s, e)| {
-            let len = (e - s + 1) as f64;
-            let gamma = mean_y + (ws.p1[e + 1] - ws.p1[s]) / len;
+            let gamma = mean_y + (ws.p1[e + 1] - ws.p1[s]) * ws.inv_len[e - s + 1];
             HotStreakSegment {
                 gamma,
                 start: (s as u32) + half_w,
@@ -1075,17 +1203,44 @@ fn solve_3x3(mut a: [[f64; 3]; 3], mut b: [f64; 3]) -> Option<[f64; 3]> {
     Some(x)
 }
 
+#[derive(Default)]
+struct WsbLmBufs {
+    z: Vec<f64>,
+    phi: Vec<f64>,
+    ek: Vec<f64>,
+    cand_z: Vec<f64>,
+    cand_phi: Vec<f64>,
+    cand_ek: Vec<f64>,
+}
+
+/// Evaluate WSB SSE at `theta` while caching `(z, phi, ek = m * exp(lambda * phi))` into
+/// reusable buffers so accepted LM iterations avoid recomputing `norm_cdf` and `exp`.
 #[inline]
-fn wsb_sse_from_log_t(ln_t: &[f64], cum_c: &[f64], theta: [f64; 3], m: f64) -> f64 {
+fn wsb_eval_cached(
+    ln_t: &[f64],
+    cum_c: &[f64],
+    theta: [f64; 3],
+    m: f64,
+    z_out: &mut Vec<f64>,
+    phi_out: &mut Vec<f64>,
+    ek_out: &mut Vec<f64>,
+) -> f64 {
     let lambda = theta[0].exp();
     let mu = theta[1];
     let inv_sigma = (-theta[2]).exp();
+    z_out.clear();
+    phi_out.clear();
+    ek_out.clear();
     let mut sse = 0.0_f64;
     for (&lt, &obs) in ln_t.iter().zip(cum_c.iter()) {
         let z = (lt - mu) * inv_sigma;
-        let pred = m * ((lambda * norm_cdf(z)).exp() - 1.0);
-        let r = pred - obs;
+        let phi = norm_cdf(z);
+        let ek = m * (lambda * phi).exp();
+        let r = (ek - m) - obs;
         sse += r * r;
+        z_out.push(z);
+        phi_out.push(phi);
+        ek_out.push(ek);
     }
     sse
 }
@@ -1099,33 +1254,41 @@ fn lm_wsb_single_start(
     bounds_lo: [f64; 3],
     bounds_hi: [f64; 3],
     config: &WsbConfig,
+    bufs: &mut WsbLmBufs,
 ) -> ([f64; 3], f64, bool) {
     let mut theta = [
         init[0].clamp(bounds_lo[0], bounds_hi[0]),
         init[1].clamp(bounds_lo[1], bounds_hi[1]),
         init[2].clamp(bounds_lo[2], bounds_hi[2]),
     ];
-    let mut sse = wsb_sse_from_log_t(ln_t, cum_c, theta, config.m);
+    let mut sse = wsb_eval_cached(
+        ln_t,
+        cum_c,
+        theta,
+        config.m,
+        &mut bufs.z,
+        &mut bufs.phi,
+        &mut bufs.ek,
+    );
     if !sse.is_finite() {
         return (theta, f64::INFINITY, false);
     }
     let mut damping = 1e-3_f64;
+    let mut nu = 2.0_f64;
     let mut converged = false;
 
     for _ in 0..config.max_iter {
         let lambda = theta[0].exp();
-        let mu = theta[1];
-        let sigma = theta[2].exp();
-        let inv_sigma = 1.0 / sigma;
+        let inv_sigma = (-theta[2]).exp();
 
         let mut h = [[0.0_f64; 3]; 3];
         let mut g = [0.0_f64; 3];
-        for (&lt, &obs) in ln_t.iter().zip(cum_c.iter()) {
-            let z = (lt - mu) * inv_sigma;
-            let phi = norm_cdf(z);
+        for i in 0..ln_t.len() {
+            let z = bufs.z[i];
+            let phi = bufs.phi[i];
+            let ek = bufs.ek[i];
             let pdf = norm_pdf(z);
-            let ek = config.m * (lambda * phi).exp();
-            let r = (ek - config.m) - obs;
+            let r = (ek - config.m) - cum_c[i];
 
             let j0 = ek * lambda * phi;
             let common = -ek * lambda * pdf;
@@ -1159,11 +1322,11 @@ fn lm_wsb_single_start(
         }
 
         let mut accepted = false;
+        let diag_scales = [h[0][0].max(1e-6), h[1][1].max(1e-6), h[2][2].max(1e-6)];
         for _ in 0..20 {
             let mut h_damped = h;
             for (i, row) in h_damped.iter_mut().enumerate() {
-                let diag_scale = row[i].max(1e-6);
-                row[i] += damping * diag_scale;
+                row[i] += damping * diag_scales[i];
             }
             let rhs = [-g[0], -g[1], -g[2]];
             let Some(step) = solve_3x3(h_damped, rhs) else {
@@ -1179,23 +1342,58 @@ fn lm_wsb_single_start(
                 (theta[1] + step[1]).clamp(bounds_lo[1], bounds_hi[1]),
                 (theta[2] + step[2]).clamp(bounds_lo[2], bounds_hi[2]),
             ];
-            let cand_sse = wsb_sse_from_log_t(ln_t, cum_c, cand, config.m);
-            if cand_sse.is_finite() && cand_sse < sse {
-                let rel_improv = (sse - cand_sse) / sse.max(1e-12);
-                let step_inf = (cand[0] - theta[0])
-                    .abs()
-                    .max((cand[1] - theta[1]).abs())
-                    .max((cand[2] - theta[2]).abs());
-                theta = cand;
-                sse = cand_sse;
-                damping = (damping * 0.3).max(1e-12);
-                accepted = true;
-                if rel_improv < config.ftol || step_inf < config.xtol {
+            let step_inf = (cand[0] - theta[0])
+                .abs()
+                .max((cand[1] - theta[1]).abs())
+                .max((cand[2] - theta[2]).abs());
+            if step_inf <= 1e-15 {
+                if damping < 1e6 {
                     converged = true;
                 }
                 break;
             }
-            damping = (damping * 5.0).min(1e12);
+
+            let cand_sse = wsb_eval_cached(
+                ln_t,
+                cum_c,
+                cand,
+                config.m,
+                &mut bufs.cand_z,
+                &mut bufs.cand_phi,
+                &mut bufs.cand_ek,
+            );
+            let improves = cand_sse.is_finite() && cand_sse < sse;
+            let plateau_converged =
+                cand_sse.is_finite() && cand_sse == sse && step_inf < config.xtol.max(1e-6);
+            if improves || plateau_converged {
+                let actual_red = sse - cand_sse;
+                let rel_improv = actual_red / sse.max(1e-12);
+                // Nielsen gain-ratio damping update avoids reject-accept ping-pong along curved ridges.
+                let pred_red = (0..3)
+                    .map(|i| step[i] * (damping * diag_scales[i] * step[i] - g[i]))
+                    .sum::<f64>();
+                let rho = if pred_red > 1e-30 {
+                    actual_red / pred_red
+                } else {
+                    1.0
+                };
+                let scale = (1.0 - (2.0 * rho - 1.0).powi(3)).clamp(1.0 / 3.0, 2.0);
+                damping = (damping * scale).clamp(1e-12, 1e12);
+                nu = 2.0;
+
+                theta = cand;
+                sse = cand_sse;
+                std::mem::swap(&mut bufs.z, &mut bufs.cand_z);
+                std::mem::swap(&mut bufs.phi, &mut bufs.cand_phi);
+                std::mem::swap(&mut bufs.ek, &mut bufs.cand_ek);
+                accepted = true;
+                if plateau_converged || rel_improv < config.ftol || step_inf < config.xtol {
+                    converged = true;
+                }
+                break;
+            }
+            damping = (damping * nu).min(1e12);
+            nu = (nu * 2.0).min(64.0);
             if damping >= 1e12 {
                 break;
             }
@@ -1209,7 +1407,12 @@ fn lm_wsb_single_start(
     (theta, sse, converged)
 }
 
-fn fit_wsb_from_log_t(ln_t: &[f64], cum_c: &[f64], config: &WsbConfig) -> WsbResult {
+fn fit_wsb_from_log_t(
+    ln_t: &[f64],
+    cum_c: &[f64],
+    config: &WsbConfig,
+    bufs: &mut WsbLmBufs,
+) -> WsbResult {
     let n = ln_t.len();
     if n < config.min_time_points {
         return WsbResult::empty();
@@ -1274,7 +1477,15 @@ fn fit_wsb_from_log_t(ln_t: &[f64], cum_c: &[f64], config: &WsbConfig) -> WsbRes
 
     for &init in &starts {
         let (theta, sse, conv) =
-            lm_wsb_single_start(ln_t, cum_c, init, bounds_lo, bounds_hi, config);
+            lm_wsb_single_start(ln_t, cum_c, init, bounds_lo, bounds_hi, config, bufs);
+        let same_basin = best_conv
+            && conv
+            && (sse - best_sse).abs() <= 1e-6 * best_sse.max(1.0)
+            && (theta[0] - best_theta[0])
+                .abs()
+                .max((theta[1] - best_theta[1]).abs())
+                .max((theta[2] - best_theta[2]).abs())
+                <= 1e-3;
         if sse < best_sse {
             best_theta = theta;
             best_sse = sse;
@@ -1282,6 +1493,9 @@ fn fit_wsb_from_log_t(ln_t: &[f64], cum_c: &[f64], config: &WsbConfig) -> WsbRes
             if best_sse <= 1e-18 && best_conv {
                 break;
             }
+        }
+        if same_basin {
+            break;
         }
     }
 
@@ -1329,7 +1543,8 @@ pub fn fit_wsb_curve(
             cum_c.push(c);
         }
     }
-    Ok(fit_wsb_from_log_t(&ln_t, &cum_c, config))
+    let mut bufs = WsbLmBufs::default();
+    Ok(fit_wsb_from_log_t(&ln_t, &cum_c, config, &mut bufs))
 }
 
 #[derive(Default)]
@@ -1337,6 +1552,7 @@ struct WsbScratch {
     sorted_years: Vec<i16>,
     ln_t: Vec<f64>,
     cum_c: Vec<f64>,
+    lm_bufs: WsbLmBufs,
 }
 
 fn longterm_impact_with_scratch(
@@ -1376,7 +1592,7 @@ fn longterm_impact_with_scratch(
         i = j;
     }
 
-    fit_wsb_from_log_t(&scratch.ln_t, &scratch.cum_c, config)
+    fit_wsb_from_log_t(&scratch.ln_t, &scratch.cum_c, config, &mut scratch.lm_bufs)
 }
 
 /// Fit the WSB long-term impact model for a single publication given its `pub_year`
@@ -2398,5 +2614,123 @@ mod tests {
             yearly_productivity_trajectory(&offsets, &all_years, &all_counts, false).unwrap();
         assert!(batch[0].is_some());
         assert!(batch[1].is_none());
+    }
+
+    #[test]
+    fn test_hotstreak_k2_fast_solver_parity_with_general_dp() {
+        let mut rng = crate::internal::rng::SplitMix64::new(0x5eed_cafe_1234_5678);
+        let mut inv_len = Vec::new();
+        let mut scratch_fast = DpScratch::default();
+        let mut scratch_gen = DpScratch::default();
+        let mut segs_fast = Vec::new();
+        let mut segs_gen = Vec::new();
+
+        for case in 0..20 {
+            let m = 5 + case; // lengths 5..24 covering exact boundary m == 5
+            let mut vals = Vec::with_capacity(m);
+            for _ in 0..m {
+                vals.push(((rng.next_u64() >> 11) as f64) / ((1_u64 << 53) as f64) * 4.0 - 2.0);
+            }
+            let mean = vals.iter().sum::<f64>() / (m as f64);
+            let mut p1 = Vec::with_capacity(m + 1);
+            p1.push(0.0);
+            let mut acc = 0.0;
+            for &v in &vals {
+                acc += v - mean;
+                p1.push(acc);
+            }
+            ensure_inv_len(&mut inv_len, m);
+
+            for &allow_zero in &[true, false] {
+                for &hot_only in &[false, true] {
+                    let cfg = HotStreakConfig {
+                        max_k: 2,
+                        allow_start_at_zero: allow_zero,
+                        hot_only,
+                        ..Default::default()
+                    };
+                    for &g0 in &[-1.0, -0.25, 0.0, 0.35, 1.0] {
+                        let ok_fast = solve_k2_fixed_gamma0(
+                            m,
+                            &p1,
+                            &inv_len,
+                            g0,
+                            &cfg,
+                            &mut scratch_fast,
+                            &mut segs_fast,
+                        );
+                        let ok_gen = solve_dp_fixed_gamma0(
+                            m,
+                            2,
+                            &p1,
+                            &inv_len,
+                            g0,
+                            &cfg,
+                            &mut scratch_gen,
+                            &mut segs_gen,
+                        );
+                        assert_eq!(
+                            ok_fast, ok_gen,
+                            "feasibility mismatch case={case} m={m} g0={g0}"
+                        );
+                        if ok_fast {
+                            let score = |segs: &[(usize, usize)]| -> f64 {
+                                segs.iter()
+                                    .map(|&(s, e)| {
+                                        let len = (e - s + 1) as f64;
+                                        let mean_se = (p1[e + 1] - p1[s]) / len;
+                                        len * (mean_se - g0).powi(2)
+                                    })
+                                    .sum()
+                            };
+                            assert!(
+                                approx_eq(score(&segs_fast), score(&segs_gen), 1e-12),
+                                "objective mismatch case={case} m={m} g0={g0}: fast={segs_fast:?} gen={segs_gen:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_wsb_noisy_and_delayed_convergence() {
+        let cfg = WsbConfig {
+            m: 30.0,
+            min_citations: 5,
+            ..Default::default()
+        };
+        let times: Vec<f64> = (1..=35).map(|t| (t as f64) * 0.5).collect();
+        // Noisy sleeping-beauty curve + noisy early-peak curve (non-zero residual SSE tests
+        // damping-plateau handling and converged-basin multi-start early exit).
+        let cases: [(f64, f64, f64); 3] = [
+            (2.3, 2.1, 0.6),  // delayed sleeping beauty
+            (1.6, 0.7, 0.9),  // early peak
+            (3.0, 1.8, 1.25), // high-impact broad longevity
+        ];
+        for &(lam, mu, sig) in &cases {
+            let mut rng = crate::internal::rng::SplitMix64::new(
+                lam.to_bits() ^ mu.to_bits().rotate_left(17) ^ sig.to_bits().rotate_left(33),
+            );
+            let mut cum_c = Vec::with_capacity(times.len());
+            let mut prev = 0.0_f64;
+            for &t in &times {
+                let u = ((rng.next_u64() >> 11) as f64) / ((1_u64 << 53) as f64) - 0.5;
+                let exact = wsb_predict(t, lam, mu, sig, cfg.m);
+                let noisy = (exact * (1.0 + 0.04 * u)).max(prev);
+                cum_c.push(noisy);
+                prev = noisy;
+            }
+            let fit = fit_wsb_curve(&times, &cum_c, &cfg).unwrap();
+            assert!(
+                fit.converged,
+                "noisy WSB failed to converge for ({lam}, {mu}, {sig})"
+            );
+            assert!(approx_eq(fit.lambda.unwrap(), lam, 0.12));
+            assert!(approx_eq(fit.mu.unwrap(), mu, 0.15));
+            assert!(approx_eq(fit.sigma.unwrap(), sig, 0.15));
+            assert!(fit.sse.unwrap().is_finite());
+        }
     }
 }

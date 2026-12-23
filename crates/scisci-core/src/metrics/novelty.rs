@@ -21,97 +21,67 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::error::{Result, ScisciError};
+use crate::internal::rng::Xoshiro256PlusPlus;
+use crate::internal::sorted::rle_sorted;
+use crate::internal::stats::weighted_linear_quantile;
 
-// ============================================================================
-// Inline Deterministic PRNG: SplitMix64 + Xoshiro256++ (Blackman & Vigna 2018)
-// ============================================================================
+/// Maximum distinct journals per citing year for the dense upper-triangular lookup table
+/// (~8 MiB at 2048 journals); larger years fall back to `FxHashMap`.
+const DENSE_JOURNAL_THRESHOLD: usize = 2048;
 
-#[derive(Debug, Clone)]
-struct SplitMix64 {
-    state: u64,
+/// Group edge indices by `citing_year` in ascending chronological order.
+/// When `focus_set` is `Some`, retains only years containing at least one focus paper.
+fn group_edges_by_year(
+    citing_years: &[i16],
+    citing_papers: &[u32],
+    focus_set: Option<&FxHashSet<u32>>,
+) -> Vec<(i16, Vec<usize>)> {
+    let mut by_year: FxHashMap<i16, Vec<usize>> = FxHashMap::default();
+    for (e, &cy) in citing_years.iter().enumerate() {
+        by_year.entry(cy).or_default().push(e);
+    }
+    let mut active_years: Vec<(i16, Vec<usize>)> = by_year
+        .into_iter()
+        .filter(|(_, edges)| {
+            focus_set.is_none_or(|fs| edges.iter().any(|&e| fs.contains(&citing_papers[e])))
+        })
+        .collect();
+    active_years.sort_unstable_by_key(|&(year, _)| year);
+    active_years
 }
 
-impl SplitMix64 {
-    #[inline]
-    fn new(seed: u64) -> Self {
-        Self { state: seed }
-    }
-
-    #[inline]
-    fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-}
-
-#[derive(Debug, Clone)]
-struct Xoshiro256PlusPlus {
-    s: [u64; 4],
-}
-
-impl Xoshiro256PlusPlus {
-    #[inline]
-    fn seed_from_u64(seed: u64) -> Self {
-        let mut sm = SplitMix64::new(seed);
-        let mut s = [sm.next_u64(), sm.next_u64(), sm.next_u64(), sm.next_u64()];
-        // Ensure state is never all zeros.
-        if s == [0, 0, 0, 0] {
-            s[0] = 0x9e37_79b9_7f4a_7c15;
-        }
-        Self { s }
-    }
-
-    /// Derive an independent deterministic stream per `(base_seed, citing_year, sample_idx)`.
-    #[inline]
-    fn from_stream(base_seed: u64, citing_year: i16, sample_idx: u32) -> Self {
-        let mixed = base_seed
-            ^ (u64::from(citing_year as u16).wrapping_mul(0x517c_c1b7_2722_0a95))
-            ^ (u64::from(sample_idx).wrapping_mul(0x94d0_49bb_1331_11eb));
-        Self::seed_from_u64(mixed)
-    }
-
-    #[inline]
-    fn next_u64(&mut self) -> u64 {
-        let result = self.s[0]
-            .wrapping_add(self.s[3])
-            .rotate_left(23)
-            .wrapping_add(self.s[0]);
-        let t = self.s[1] << 17;
-        self.s[2] ^= self.s[0];
-        self.s[3] ^= self.s[1];
-        self.s[1] ^= self.s[2];
-        self.s[0] ^= self.s[3];
-        self.s[2] ^= t;
-        self.s[3] = self.s[3].rotate_left(45);
-        result
-    }
-
-    /// Unbiased random integer in `0..bound` via Lemire's rejection sampling.
-    #[inline]
-    fn gen_range_usize(&mut self, bound: usize) -> usize {
-        debug_assert!(bound > 0);
-        let b = bound as u64;
-        let threshold = b.wrapping_neg() % b;
-        loop {
-            let x = self.next_u64();
-            let prod = u128::from(x) * u128::from(b);
-            let low = prod as u64;
-            if low >= threshold {
-                return (prod >> 64) as usize;
+/// Assemble per-year paper results into either focus-ordered output (filling missing focus
+/// papers via `empty_for_pid`) or paper-ID-sorted output across all papers.
+fn assemble_paper_results<T: Copy>(
+    year_results: Vec<Vec<T>>,
+    focus_papers: Option<&[u32]>,
+    get_pid: impl Fn(&T) -> u32,
+    empty_for_pid: impl Fn(u32) -> T,
+) -> Vec<T> {
+    if let Some(focus) = focus_papers {
+        let mut by_pid: FxHashMap<u32, T> = FxHashMap::default();
+        for batch in year_results {
+            for res in batch {
+                by_pid.insert(get_pid(&res), res);
             }
         }
-    }
-
-    /// In-place Fisher-Yates shuffle.
-    #[inline]
-    fn shuffle<T>(&mut self, slice: &mut [T]) {
-        for i in (1..slice.len()).rev() {
-            let j = self.gen_range_usize(i + 1);
-            slice.swap(i, j);
+        focus
+            .iter()
+            .map(|&pid| {
+                by_pid
+                    .get(&pid)
+                    .copied()
+                    .unwrap_or_else(|| empty_for_pid(pid))
+            })
+            .collect()
+    } else {
+        let total: usize = year_results.iter().map(Vec::len).sum();
+        let mut all = Vec::with_capacity(total);
+        for mut batch in year_results {
+            all.append(&mut batch);
         }
+        all.sort_unstable_by_key(get_pid);
+        all
     }
 }
 
@@ -179,55 +149,107 @@ pub(crate) fn pack_journal_pair(a: u32, b: u32) -> u64 {
     (u64::from(lo) << 32) | u64::from(hi)
 }
 
-/// Run-length encode a sorted slice of journal IDs into `(journal_id, multiplicity)` pairs.
+/// Pack an already-ordered pair (`lo <= hi`) without branching.
 #[inline]
-fn rle_sorted(sorted: &[u32], out: &mut Vec<(u32, u32)>) {
-    out.clear();
-    let mut i = 0;
-    let n = sorted.len();
-    while i < n {
-        let j_id = sorted[i];
-        let mut end = i + 1;
-        while end < n && sorted[end] == j_id {
-            end += 1;
+fn pack_ordered_pair(lo: u32, hi: u32) -> u64 {
+    debug_assert!(lo <= hi);
+    (u64::from(lo) << 32) | u64::from(hi)
+}
+
+/// Lookup structure mapping observed unordered journal pairs `(lo <= hi)` to dense pair indices
+/// `0..n_obs`. Uses a cache-friendly flat upper-triangular `Vec<u32>` when the year's distinct
+/// journal count is `<= DENSE_JOURNAL_THRESHOLD`, and falls back to `FxHashMap` otherwise.
+enum ObsLookup {
+    Dense {
+        row_offsets: Vec<usize>,
+        table: Vec<u32>,
+    },
+    Hash(FxHashMap<u64, u32>),
+}
+
+impl ObsLookup {
+    fn new_dense(dim: usize) -> Self {
+        let mut row_offsets = Vec::with_capacity(dim);
+        let mut off = 0_usize;
+        for a in 0..dim {
+            row_offsets.push(off);
+            off += dim - a;
         }
-        out.push((j_id, (end - i) as u32));
-        i = end;
+        Self::Dense {
+            row_offsets,
+            table: vec![u32::MAX; off],
+        }
+    }
+
+    #[inline]
+    fn get_ordered(&self, lo: u32, hi: u32) -> Option<u32> {
+        debug_assert!(lo <= hi);
+        match self {
+            Self::Dense { row_offsets, table } => {
+                let idx = table[row_offsets[lo as usize] + (hi - lo) as usize];
+                (idx != u32::MAX).then_some(idx)
+            }
+            Self::Hash(map) => map.get(&pack_ordered_pair(lo, hi)).copied(),
+        }
+    }
+
+    #[inline]
+    fn add_ordered(&mut self, lo: u32, hi: u32, count: u64, obs_counts: &mut Vec<u64>) {
+        debug_assert!(lo <= hi);
+        match self {
+            Self::Dense { row_offsets, table } => {
+                let slot = &mut table[row_offsets[lo as usize] + (hi - lo) as usize];
+                if *slot != u32::MAX {
+                    obs_counts[*slot as usize] += count;
+                } else {
+                    let idx = obs_counts.len() as u32;
+                    *slot = idx;
+                    obs_counts.push(count);
+                }
+            }
+            Self::Hash(map) => {
+                let key = pack_ordered_pair(lo, hi);
+                if let Some(&idx) = map.get(&key) {
+                    obs_counts[idx as usize] += count;
+                } else {
+                    let idx = obs_counts.len() as u32;
+                    map.insert(key, idx);
+                    obs_counts.push(count);
+                }
+            }
+        }
     }
 }
 
-/// Evaluate exact linear-interpolation quantile (`numpy.percentile(..., method="linear")`)
-/// from sorted `(value, multiplicity)` pairs with total multiplicity `total_count >= 1`.
-#[inline]
-fn weighted_linear_quantile(sorted_pairs: &[(f64, u64)], total_count: u64, q: f64) -> f64 {
-    debug_assert!(total_count >= 1);
-    if total_count == 1 {
-        return sorted_pairs[0].0;
+/// Remap `orig_journals` in-place to dense `0..j_y` preserving relative ID order if the year has
+/// at most `DENSE_JOURNAL_THRESHOLD` distinct journals; returns `Some(j_y)` when dense lookup can
+/// be used, or `None` when falling back to hash lookup.
+fn try_prepare_dense_journals(orig_journals: &mut [u32]) -> Option<usize> {
+    if orig_journals.is_empty() {
+        return Some(0);
     }
-    let pos = q * ((total_count - 1) as f64);
-    let lo_rank = pos.floor() as u64;
-    let hi_rank = pos.ceil() as u64;
-    let frac = pos - (lo_rank as f64);
-
-    let mut cum: u64 = 0;
-    let mut v_lo = sorted_pairs[0].0;
-    let mut v_hi = sorted_pairs[sorted_pairs.len() - 1].0;
-    let mut found_lo = false;
-
-    for &(val, mult) in sorted_pairs {
-        let next_cum = cum + mult;
-        if !found_lo && lo_rank < next_cum {
-            v_lo = val;
-            found_lo = true;
-        }
-        if hi_rank < next_cum {
-            v_hi = val;
-            break;
-        }
-        cum = next_cum;
+    let max_j = orig_journals.iter().copied().max().unwrap_or(0) as usize;
+    if max_j < DENSE_JOURNAL_THRESHOLD {
+        return Some(max_j + 1);
     }
 
-    v_lo + frac * (v_hi - v_lo)
+    let mut uniq_set: FxHashSet<u32> = FxHashSet::default();
+    for &j in orig_journals.iter() {
+        if uniq_set.insert(j) && uniq_set.len() > DENSE_JOURNAL_THRESHOLD {
+            return None;
+        }
+    }
+    let mut uniq: Vec<u32> = uniq_set.into_iter().collect();
+    uniq.sort_unstable();
+    let mut remap: FxHashMap<u32, u32> =
+        FxHashMap::with_capacity_and_hasher(uniq.len(), Default::default());
+    for (local, &orig) in uniq.iter().enumerate() {
+        remap.insert(orig, local as u32);
+    }
+    for j in orig_journals.iter_mut() {
+        *j = remap[j];
+    }
+    Some(uniq.len())
 }
 
 /// Sparse observed journal-pair co-occurrence counts for one citing year (using exact diagonal
@@ -235,8 +257,12 @@ fn weighted_linear_quantile(sorted_pairs: &[(f64, u64)], total_count: u64, q: f6
 fn build_observed_pairs(
     paper_offsets: &[usize],
     orig_journals: &[u32],
-) -> (FxHashMap<u64, u32>, Vec<u64>) {
-    let mut obs_index: FxHashMap<u64, u32> = FxHashMap::default();
+    dense_dim: Option<usize>,
+) -> (ObsLookup, Vec<u64>) {
+    let mut lookup = match dense_dim {
+        Some(dim) => ObsLookup::new_dense(dim),
+        None => ObsLookup::Hash(FxHashMap::default()),
+    };
     let mut obs_counts: Vec<u64> = Vec::new();
     let mut paper_buf: Vec<u32> = Vec::new();
     let mut rle_buf: Vec<(u32, u32)> = Vec::new();
@@ -257,30 +283,16 @@ fn build_observed_pairs(
             let (ja, ma) = rle_buf[a];
             if ma >= 2 {
                 let diag_count = u64::from(ma) * u64::from(ma - 1) / 2;
-                let key = pack_journal_pair(ja, ja);
-                if let Some(&idx) = obs_index.get(&key) {
-                    obs_counts[idx as usize] += diag_count;
-                } else {
-                    let idx = obs_counts.len() as u32;
-                    obs_index.insert(key, idx);
-                    obs_counts.push(diag_count);
-                }
+                lookup.add_ordered(ja, ja, diag_count, &mut obs_counts);
             }
             for &(jb, mb) in rle_buf.iter().skip(a + 1) {
                 let pair_count = u64::from(ma) * u64::from(mb);
-                let key = pack_journal_pair(ja, jb);
-                if let Some(&idx) = obs_index.get(&key) {
-                    obs_counts[idx as usize] += pair_count;
-                } else {
-                    let idx = obs_counts.len() as u32;
-                    obs_index.insert(key, idx);
-                    obs_counts.push(pair_count);
-                }
+                lookup.add_ordered(ja, jb, pair_count, &mut obs_counts);
             }
         }
     }
 
-    (obs_index, obs_counts)
+    (lookup, obs_counts)
 }
 
 /// Accumulate Welford `(count, mean, m2)` across a deterministic range of sample indices
@@ -295,7 +307,7 @@ fn run_sample_range(
     stratum_offsets: &[usize],
     stratum_slots: &[usize],
     stratum_orig_journals: &[u32],
-    obs_index: &FxHashMap<u64, u32>,
+    obs_lookup: &ObsLookup,
     n_obs: usize,
 ) -> (u64, Vec<f64>, Vec<f64>) {
     let n_edges_y = stratum_orig_journals.len();
@@ -339,14 +351,12 @@ fn run_sample_range(
             for a in 0..d {
                 let (ja, ma) = rle_buf[a];
                 if ma >= 2 {
-                    let key = pack_journal_pair(ja, ja);
-                    if let Some(&idx) = obs_index.get(&key) {
+                    if let Some(idx) = obs_lookup.get_ordered(ja, ja) {
                         sample_counts[idx as usize] += u64::from(ma) * u64::from(ma - 1) / 2;
                     }
                 }
                 for &(jb, mb) in rle_buf.iter().skip(a + 1) {
-                    let key = pack_journal_pair(ja, jb);
-                    if let Some(&idx) = obs_index.get(&key) {
+                    if let Some(idx) = obs_lookup.get_ordered(ja, jb) {
                         sample_counts[idx as usize] += u64::from(ma) * u64::from(mb);
                     }
                 }
@@ -412,7 +422,8 @@ fn process_citing_year(
     edges: CitationEdgeRefs<'_>,
     focus_set: Option<&FxHashSet<u32>>,
     config: &NoveltyConfig,
-    parallel_samples: bool,
+    max_sample_chunks: usize,
+    allow_dense_lookup: bool,
 ) -> Vec<NoveltyResult> {
     let CitationEdgeRefs {
         citing_papers,
@@ -443,7 +454,12 @@ fn process_citing_year(
         paper_offsets.push(idx);
     }
 
-    let (obs_index, obs_counts) = build_observed_pairs(&paper_offsets, &orig_journals);
+    let dense_dim = if allow_dense_lookup {
+        try_prepare_dense_journals(&mut orig_journals)
+    } else {
+        None
+    };
+    let (obs_lookup, obs_counts) = build_observed_pairs(&paper_offsets, &orig_journals, dense_dim);
     let n_obs = obs_counts.len();
 
     if n_obs == 0 || config.n_samples <= u32::from(config.ddof) {
@@ -484,8 +500,8 @@ fn process_citing_year(
     }
 
     // Run null ensemble permutations.
-    let (mean, m2) = if parallel_samples && config.n_samples >= 4 && n_edges_y >= 4_096 {
-        let n_chunks = rayon::current_num_threads().min(config.n_samples as usize);
+    let (mean, m2) = if max_sample_chunks > 1 && config.n_samples >= 4 && n_edges_y >= 4_096 {
+        let n_chunks = max_sample_chunks.min(config.n_samples as usize);
         let chunk_ranges: Vec<(u32, u32)> = (0..n_chunks)
             .map(|c| {
                 let start = ((c as u64) * u64::from(config.n_samples) / (n_chunks as u64)) as u32;
@@ -508,7 +524,7 @@ fn process_citing_year(
                     &stratum_offsets,
                     &stratum_slots,
                     &stratum_orig_journals,
-                    &obs_index,
+                    &obs_lookup,
                     n_obs,
                 )
             })
@@ -530,7 +546,7 @@ fn process_citing_year(
             &stratum_offsets,
             &stratum_slots,
             &stratum_orig_journals,
-            &obs_index,
+            &obs_lookup,
             n_obs,
         );
         (m, v)
@@ -585,8 +601,7 @@ fn process_citing_year(
         for a in 0..d {
             let (ja, ma) = rle_buf[a];
             if ma >= 2 {
-                let key = pack_journal_pair(ja, ja);
-                if let Some(&pair_idx) = obs_index.get(&key) {
+                if let Some(pair_idx) = obs_lookup.get_ordered(ja, ja) {
                     let z = z_scores[pair_idx as usize];
                     if z.is_finite() {
                         let mult = u64::from(ma) * u64::from(ma - 1) / 2;
@@ -596,8 +611,7 @@ fn process_citing_year(
                 }
             }
             for &(jb, mb) in rle_buf.iter().skip(a + 1) {
-                let key = pack_journal_pair(ja, jb);
-                if let Some(&pair_idx) = obs_index.get(&key) {
+                if let Some(pair_idx) = obs_lookup.get_ordered(ja, jb) {
                     let z = z_scores[pair_idx as usize];
                     if z.is_finite() {
                         let mult = u64::from(ma) * u64::from(mb);
@@ -667,52 +681,50 @@ pub fn novelty_conventionality(
         ));
     }
 
+    let empty_novelty = |paper_id| NoveltyResult {
+        paper_id,
+        atyp_10pct_z: None,
+        atyp_median_z: None,
+        atyp_pairs: 0,
+    };
+
     if n_edges == 0 {
-        return Ok(match focus_papers {
-            None => Vec::new(),
-            Some(focus) => focus
-                .iter()
-                .map(|&paper_id| NoveltyResult {
-                    paper_id,
-                    atyp_10pct_z: None,
-                    atyp_median_z: None,
-                    atyp_pairs: 0,
-                })
-                .collect(),
-        });
+        return Ok(assemble_paper_results(
+            Vec::new(),
+            focus_papers,
+            |r| r.paper_id,
+            empty_novelty,
+        ));
     }
 
     let focus_set: Option<FxHashSet<u32>> =
         focus_papers.map(|fp| fp.iter().copied().collect::<FxHashSet<u32>>());
-
-    // Group edge indices by citing_year.
-    let mut by_year: FxHashMap<i16, Vec<usize>> = FxHashMap::default();
-    for (e, &cy) in citing_years.iter().enumerate() {
-        by_year.entry(cy).or_default().push(e);
-    }
-
-    // If focus_papers is specified, retain only citing_years containing at least one focus paper.
-    let mut active_years: Vec<(i16, Vec<usize>)> = by_year
-        .into_iter()
-        .filter(|(_, edges)| {
-            focus_set
-                .as_ref()
-                .is_none_or(|fs| edges.iter().any(|&e| fs.contains(&citing_papers[e])))
-        })
-        .collect();
-    active_years.sort_unstable_by_key(|&(year, _)| year);
+    let active_years = group_edges_by_year(citing_years, citing_papers, focus_set.as_ref());
 
     let edge_refs = CitationEdgeRefs {
         citing_papers,
         cited_journals,
         cited_years,
     };
-    let parallel_samples = active_years.len() == 1;
+    // Enable nested sample parallelism even for multi-year inputs, scaling chunks per year
+    // inversely with active year count to keep all threads saturated without multiplying peak
+    // per-chunk Welford buffer memory. Per-sample deterministic seeding + ordered Chan Welford
+    // merges preserve exact determinism.
+    let n_threads = rayon::current_num_threads().max(1);
     let year_results: Vec<Vec<NoveltyResult>> = if active_years.len() > 1 {
+        let max_chunks = (n_threads * 2 / active_years.len()).max(2);
         active_years
             .into_par_iter()
             .map(|(year, edges)| {
-                process_citing_year(year, edges, edge_refs, focus_set.as_ref(), config, false)
+                process_citing_year(
+                    year,
+                    edges,
+                    edge_refs,
+                    focus_set.as_ref(),
+                    config,
+                    max_chunks,
+                    true,
+                )
             })
             .collect()
     } else {
@@ -725,39 +737,19 @@ pub fn novelty_conventionality(
                     edge_refs,
                     focus_set.as_ref(),
                     config,
-                    parallel_samples,
+                    n_threads,
+                    true,
                 )
             })
             .collect()
     };
 
-    if let Some(focus) = focus_papers {
-        let mut by_pid: FxHashMap<u32, NoveltyResult> = FxHashMap::default();
-        for batch in year_results {
-            for res in batch {
-                by_pid.insert(res.paper_id, res);
-            }
-        }
-        Ok(focus
-            .iter()
-            .map(|&pid| {
-                by_pid.get(&pid).copied().unwrap_or(NoveltyResult {
-                    paper_id: pid,
-                    atyp_10pct_z: None,
-                    atyp_median_z: None,
-                    atyp_pairs: 0,
-                })
-            })
-            .collect())
-    } else {
-        let total: usize = year_results.iter().map(Vec::len).sum();
-        let mut all = Vec::with_capacity(total);
-        for mut batch in year_results {
-            all.append(&mut batch);
-        }
-        all.sort_unstable_by_key(|r| r.paper_id);
-        Ok(all)
-    }
+    Ok(assemble_paper_results(
+        year_results,
+        focus_papers,
+        |r| r.paper_id,
+        empty_novelty,
+    ))
 }
 
 // ============================================================================
@@ -1037,41 +1029,28 @@ pub fn analytical_commonness(
         ));
     }
 
+    let empty_commonness = |paper_id| CommonnessResult {
+        paper_id,
+        commonness_p10: None,
+        commonness_median: None,
+        commonness_min: None,
+        novelty_p10: None,
+        novelty_median: None,
+        valid_pairs: 0,
+    };
+
     if n_edges == 0 {
-        return Ok(match focus_papers {
-            None => Vec::new(),
-            Some(focus) => focus
-                .iter()
-                .map(|&paper_id| CommonnessResult {
-                    paper_id,
-                    commonness_p10: None,
-                    commonness_median: None,
-                    commonness_min: None,
-                    novelty_p10: None,
-                    novelty_median: None,
-                    valid_pairs: 0,
-                })
-                .collect(),
-        });
+        return Ok(assemble_paper_results(
+            Vec::new(),
+            focus_papers,
+            |r| r.paper_id,
+            empty_commonness,
+        ));
     }
 
     let focus_set: Option<FxHashSet<u32>> =
         focus_papers.map(|fp| fp.iter().copied().collect::<FxHashSet<u32>>());
-
-    let mut by_year: FxHashMap<i16, Vec<usize>> = FxHashMap::default();
-    for (e, &cy) in citing_years.iter().enumerate() {
-        by_year.entry(cy).or_default().push(e);
-    }
-
-    let mut active_years: Vec<(i16, Vec<usize>)> = by_year
-        .into_iter()
-        .filter(|(_, edges)| {
-            focus_set
-                .as_ref()
-                .is_none_or(|fs| edges.iter().any(|&e| fs.contains(&citing_papers[e])))
-        })
-        .collect();
-    active_years.sort_unstable_by_key(|&(y, _)| y);
+    let active_years = group_edges_by_year(citing_years, citing_papers, focus_set.as_ref());
 
     let year_results: Vec<Vec<CommonnessResult>> = if active_years.len() > 1 {
         active_years
@@ -1101,36 +1080,12 @@ pub fn analytical_commonness(
             .collect()
     };
 
-    if let Some(focus) = focus_papers {
-        let mut by_pid: FxHashMap<u32, CommonnessResult> = FxHashMap::default();
-        for batch in year_results {
-            for res in batch {
-                by_pid.insert(res.paper_id, res);
-            }
-        }
-        Ok(focus
-            .iter()
-            .map(|&pid| {
-                by_pid.get(&pid).copied().unwrap_or(CommonnessResult {
-                    paper_id: pid,
-                    commonness_p10: None,
-                    commonness_median: None,
-                    commonness_min: None,
-                    novelty_p10: None,
-                    novelty_median: None,
-                    valid_pairs: 0,
-                })
-            })
-            .collect())
-    } else {
-        let total: usize = year_results.iter().map(Vec::len).sum();
-        let mut all = Vec::with_capacity(total);
-        for mut batch in year_results {
-            all.append(&mut batch);
-        }
-        all.sort_unstable_by_key(|r| r.paper_id);
-        Ok(all)
-    }
+    Ok(assemble_paper_results(
+        year_results,
+        focus_papers,
+        |r| r.paper_id,
+        empty_commonness,
+    ))
 }
 
 // ============================================================================
@@ -1317,34 +1272,30 @@ pub fn recombination_novelty(
         ));
     }
 
+    let empty_recomb = |paper_id| RecombinationResult {
+        paper_id,
+        wang_novelty: None,
+        new_combination_share: None,
+        mean_new_combination_distance: None,
+        max_new_combination_distance: None,
+        new_combination_count: 0,
+        total_combination_count: 0,
+    };
+
     if n_edges == 0 {
-        return Ok(match focus_papers {
-            None => Vec::new(),
-            Some(focus) => focus
-                .iter()
-                .map(|&paper_id| RecombinationResult {
-                    paper_id,
-                    wang_novelty: None,
-                    new_combination_share: None,
-                    mean_new_combination_distance: None,
-                    max_new_combination_distance: None,
-                    new_combination_count: 0,
-                    total_combination_count: 0,
-                })
-                .collect(),
-        });
+        return Ok(assemble_paper_results(
+            Vec::new(),
+            focus_papers,
+            |r| r.paper_id,
+            empty_recomb,
+        ));
     }
 
     let focus_set: Option<FxHashSet<u32>> =
         focus_papers.map(|fp| fp.iter().copied().collect::<FxHashSet<u32>>());
 
-    // 1. Group edge indices by citing_year in ascending chronological order.
-    let mut by_year: FxHashMap<i16, Vec<usize>> = FxHashMap::default();
-    for (e, &cy) in citing_years.iter().enumerate() {
-        by_year.entry(cy).or_default().push(e);
-    }
-    let mut year_buckets: Vec<(i16, Vec<usize>)> = by_year.into_iter().collect();
-    year_buckets.sort_unstable_by_key(|&(y, _)| y);
+    // 1. Group edge indices by citing_year in ascending chronological order (all corpus years).
+    let year_buckets = group_edges_by_year(citing_years, citing_papers, None);
 
     // 2. Build per-year deduplicated paper CSRs and sparse pair counts in parallel.
     let year_slices: Vec<RecombYearSlice> = if year_buckets.len() > 1 {
@@ -1425,9 +1376,9 @@ pub fn recombination_novelty(
             }
         };
 
-        // Discover unique new pairs & participating items across target papers in year t.
+        // Discover unique new pairs & dense local indices for participating items in year t.
         let mut new_pairs: FxHashSet<u64> = FxHashSet::default();
-        let mut needed_items: FxHashSet<u32> = FxHashSet::default();
+        let mut needed_idx: FxHashMap<u32, usize> = FxHashMap::default();
         for (p, &pid) in slice.paper_ids.iter().enumerate() {
             if let Some(fs) = focus_set.as_ref() {
                 if !fs.contains(&pid) {
@@ -1438,19 +1389,23 @@ pub fn recombination_novelty(
             for a in 0..items.len() {
                 let ia = items[a];
                 for &ib in items.iter().skip(a + 1) {
-                    let key = pack_journal_pair(ia, ib);
+                    let key = pack_ordered_pair(ia, ib);
                     if is_new_pair(ia, ib, key) && new_pairs.insert(key) {
-                        needed_items.insert(ia);
-                        needed_items.insert(ib);
+                        let next_a = needed_idx.len();
+                        needed_idx.entry(ia).or_insert(next_a);
+                        let next_b = needed_idx.len();
+                        needed_idx.entry(ib).or_insert(next_b);
                     }
                 }
             }
         }
 
-        // Build sparse historical co-citation rows M^(t) ONLY for needed_items in [t-W, t-1].
+        // Build sparse historical co-citation rows M^(t) ONLY for needed_items in [t-W, t-1]
+        // via flat per-item sort-and-sum vectors (avoiding nested FxHashMap allocations).
         let mut pair_dist: FxHashMap<u64, f64> = FxHashMap::default();
         if !new_pairs.is_empty() {
-            let mut row_maps: FxHashMap<u32, FxHashMap<u32, u64>> = FxHashMap::default();
+            let n_needed = needed_idx.len();
+            let mut row_bufs: Vec<Vec<(u32, u64)>> = vec![Vec::new(); n_needed];
             for prior_slice in &year_slices[..y_idx] {
                 if let Some(w) = config.cos_window {
                     if i32::from(t) - i32::from(prior_slice.year) > i32::from(w) {
@@ -1460,39 +1415,53 @@ pub fn recombination_novelty(
                 for &(p_key, cnt) in &prior_slice.pair_counts {
                     let (u, v) = unpack_pair(p_key);
                     let w_cnt = u64::from(cnt);
-                    if needed_items.contains(&u) {
-                        *row_maps.entry(u).or_default().entry(v).or_insert(0) += w_cnt;
+                    if let Some(&ru) = needed_idx.get(&u) {
+                        row_bufs[ru].push((v, w_cnt));
                     }
-                    if needed_items.contains(&v) {
-                        *row_maps.entry(v).or_default().entry(u).or_insert(0) += w_cnt;
+                    if let Some(&rv) = needed_idx.get(&v) {
+                        row_bufs[rv].push((u, w_cnt));
                     }
                 }
             }
 
-            // Materialize sorted sparse rows & L2 norms once per needed item.
-            let mut rows: FxHashMap<u32, (Vec<(u32, u64)>, f64)> = FxHashMap::default();
-            for (item, map) in row_maps {
-                let mut entries: Vec<(u32, u64)> = map.into_iter().collect();
+            // Sort, merge duplicate columns in-place, and compute L2 norm per needed item.
+            let mut row_norms: Vec<f64> = vec![0.0; n_needed];
+            for (entries, norm_slot) in row_bufs.iter_mut().zip(row_norms.iter_mut()) {
+                if entries.is_empty() {
+                    continue;
+                }
                 entries.sort_unstable_by_key(|&(col, _)| col);
-                let norm = entries
-                    .iter()
-                    .map(|&(_, w)| {
-                        let wf = w as f64;
-                        wf * wf
-                    })
-                    .sum::<f64>()
-                    .sqrt();
-                rows.insert(item, (entries, norm));
+                let mut write = 0_usize;
+                let mut sq_sum = 0.0_f64;
+                let mut read = 0_usize;
+                while read < entries.len() {
+                    let col = entries[read].0;
+                    let mut sum = entries[read].1;
+                    read += 1;
+                    while read < entries.len() && entries[read].0 == col {
+                        sum += entries[read].1;
+                        read += 1;
+                    }
+                    entries[write] = (col, sum);
+                    write += 1;
+                    let wf = sum as f64;
+                    sq_sum += wf * wf;
+                }
+                entries.truncate(write);
+                *norm_slot = sq_sum.sqrt();
             }
 
             pair_dist.reserve(new_pairs.len());
             for key in new_pairs {
                 let (ia, ib) = unpack_pair(key);
-                let cos = match (rows.get(&ia), rows.get(&ib)) {
-                    (Some((ra, na)), Some((rb, nb))) if *na > 0.0 && *nb > 0.0 => {
-                        (sparse_dot_sorted(ra, rb) / (na * nb)).clamp(0.0, 1.0)
-                    }
-                    _ => 0.0,
+                let ra = needed_idx[&ia];
+                let rb = needed_idx[&ib];
+                let na = row_norms[ra];
+                let nb = row_norms[rb];
+                let cos = if na > 0.0 && nb > 0.0 {
+                    (sparse_dot_sorted(&row_bufs[ra], &row_bufs[rb]) / (na * nb)).clamp(0.0, 1.0)
+                } else {
+                    0.0
                 };
                 pair_dist.insert(key, (1.0 - cos).clamp(0.0, 1.0));
             }
@@ -1528,7 +1497,7 @@ pub fn recombination_novelty(
             for a in 0..k {
                 let ia = items[a];
                 for &ib in items.iter().skip(a + 1) {
-                    let key = pack_journal_pair(ia, ib);
+                    let key = pack_ordered_pair(ia, ib);
                     if let Some(&dist) = pair_dist.get(&key) {
                         new_cnt += 1;
                         sum_dist += dist;
@@ -1568,36 +1537,12 @@ pub fn recombination_novelty(
         target_year_indices.into_iter().map(score_year).collect()
     };
 
-    if let Some(focus) = focus_papers {
-        let mut by_pid: FxHashMap<u32, RecombinationResult> = FxHashMap::default();
-        for batch in year_results {
-            for res in batch {
-                by_pid.insert(res.paper_id, res);
-            }
-        }
-        Ok(focus
-            .iter()
-            .map(|&pid| {
-                by_pid.get(&pid).copied().unwrap_or(RecombinationResult {
-                    paper_id: pid,
-                    wang_novelty: None,
-                    new_combination_share: None,
-                    mean_new_combination_distance: None,
-                    max_new_combination_distance: None,
-                    new_combination_count: 0,
-                    total_combination_count: 0,
-                })
-            })
-            .collect())
-    } else {
-        let total: usize = year_results.iter().map(Vec::len).sum();
-        let mut all = Vec::with_capacity(total);
-        for mut batch in year_results {
-            all.append(&mut batch);
-        }
-        all.sort_unstable_by_key(|r| r.paper_id);
-        Ok(all)
-    }
+    Ok(assemble_paper_results(
+        year_results,
+        focus_papers,
+        |r| r.paper_id,
+        empty_recomb,
+    ))
 }
 
 #[cfg(test)]
@@ -1617,12 +1562,50 @@ mod tests {
         // Total = 3 + 1 + 6 = 10 = C(5, 2).
         let offsets = [0_usize, 5];
         let journals = [1_u32, 1, 1, 2, 2];
-        let (idx_map, counts) = build_observed_pairs(&offsets, &journals);
+        for dense_dim in [None, Some(3)] {
+            let (lookup, counts) = build_observed_pairs(&offsets, &journals, dense_dim);
+            assert_eq!(counts[lookup.get_ordered(1, 1).unwrap() as usize], 3);
+            assert_eq!(counts[lookup.get_ordered(2, 2).unwrap() as usize], 1);
+            assert_eq!(counts[lookup.get_ordered(1, 2).unwrap() as usize], 6);
+            assert_eq!(counts.iter().sum::<u64>(), 10);
+        }
+    }
 
-        assert_eq!(counts[idx_map[&pack_journal_pair(1, 1)] as usize], 3);
-        assert_eq!(counts[idx_map[&pack_journal_pair(2, 2)] as usize], 1);
-        assert_eq!(counts[idx_map[&pack_journal_pair(1, 2)] as usize], 6);
-        assert_eq!(counts.iter().sum::<u64>(), 10);
+    #[test]
+    fn test_obs_lookup_dense_and_hash_exact_parity() {
+        // Use sparse high journal IDs (> 2048) so try_prepare_dense_journals remaps them to 0..J,
+        // and verify Dense lookup matches Hash lookup bit-for-bit.
+        let mut cp = Vec::new();
+        let mut cj = Vec::new();
+        let mut cdy = Vec::new();
+        let palette = [10_000_u32, 50_000, 90_000, 120_000, 200_000, 300_000];
+        for p in 0..40_u32 {
+            let base = if p < 20 { 0 } else { 3 };
+            for k in 0..4_usize {
+                cp.push(p);
+                let j = if p == 39 {
+                    palette[k * 3 / 2 % palette.len()]
+                } else {
+                    palette[base + (k % 3)]
+                };
+                cj.push(j);
+                cdy.push(2016 + (k as i16 % 2));
+            }
+        }
+        let cfg = NoveltyConfig {
+            n_samples: 24,
+            seed: 777,
+            ddof: 1,
+        };
+        let edges = CitationEdgeRefs {
+            citing_papers: &cp,
+            cited_journals: &cj,
+            cited_years: &cdy,
+        };
+        let all_idx: Vec<usize> = (0..cp.len()).collect();
+        let res_dense = process_citing_year(2020, all_idx.clone(), edges, None, &cfg, 4, true);
+        let res_hash = process_citing_year(2020, all_idx, edges, None, &cfg, 4, false);
+        assert_eq!(res_dense, res_hash);
     }
 
     #[test]

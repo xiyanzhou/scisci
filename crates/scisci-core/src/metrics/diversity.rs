@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use crate::error::{Result, ScisciError};
+use crate::internal::sorted::rle_sorted;
 use crate::metrics::validate_offsets;
 
 // ============================================================================
@@ -695,6 +696,27 @@ pub fn field_citation_vectors_temporal(
         )));
     }
 
+    build_temporal_field_matrices(
+        n_fields,
+        &pf,
+        paper_years,
+        citing_papers,
+        cited_papers,
+        direction,
+        norm_mode,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_temporal_field_matrices(
+    n_fields: usize,
+    pf: &DeduplicatedPaperFields,
+    paper_years: &[i16],
+    citing_papers: &[u32],
+    cited_papers: &[u32],
+    direction: CitationDirection,
+    norm_mode: FieldNormMode,
+) -> Result<Vec<(i16, FieldCitationMatrix)>> {
     let mut by_year: FxHashMap<i16, Vec<usize>> = FxHashMap::default();
     for e in 0..citing_papers.len() {
         let src = match direction {
@@ -713,7 +735,7 @@ pub fn field_citation_vectors_temporal(
         .map(|(year, edges)| {
             let mat = accumulate_field_matrix(
                 n_fields,
-                &pf,
+                pf,
                 citing_papers,
                 cited_papers,
                 Some(&edges),
@@ -945,34 +967,15 @@ pub fn field_citation_strength_temporal(
         CitationDirection::Citations => FieldNormMode::Col,
     });
 
-    let mut by_year: FxHashMap<i16, Vec<usize>> = FxHashMap::default();
-    for e in 0..citing_papers.len() {
-        let src = match direction {
-            CitationDirection::References => citing_papers[e] as usize,
-            CitationDirection::Citations => cited_papers[e] as usize,
-        };
-        if src < paper_years.len() {
-            by_year.entry(paper_years[src]).or_default().push(e);
-        }
-    }
-    let mut year_groups: Vec<(i16, Vec<usize>)> = by_year.into_iter().collect();
-    year_groups.sort_unstable_by_key(|&(y, _)| y);
-
-    let mats: Vec<(i16, FieldCitationMatrix)> = year_groups
-        .into_par_iter()
-        .map(|(year, edges)| {
-            let mat = accumulate_field_matrix(
-                n_fields,
-                &pf,
-                citing_papers,
-                cited_papers,
-                Some(&edges),
-                direction,
-                mode,
-            )?;
-            Ok((year, mat))
-        })
-        .collect::<Result<_>>()?;
+    let mats = build_temporal_field_matrices(
+        n_fields,
+        &pf,
+        paper_years,
+        citing_papers,
+        cited_papers,
+        direction,
+        mode,
+    )?;
 
     // Sort eligible papers (paper_year >= baseline_year) once to compute cumulative pi(y) in O(N + Y*F).
     let mut eligible_papers: Vec<(i16, usize)> = paper_years
@@ -1185,6 +1188,28 @@ pub fn rao_stirling_from_distributions(
     Ok(results)
 }
 
+#[inline]
+fn eval_focus_targets_rs(
+    targets: &[u32],
+    pf: &DeduplicatedPaperFields,
+    distance: &FieldDistanceMatrix,
+    buf: &mut Vec<(u32, f64)>,
+) -> Option<f64> {
+    let n_papers = pf.n_papers();
+    buf.clear();
+    for &target in targets {
+        let t = target as usize;
+        if t >= n_papers {
+            continue;
+        }
+        let w = pf.weight_of(t);
+        for &fid in pf.fields_of(t) {
+            buf.push((fid, w));
+        }
+    }
+    eval_rao_stirling_sparse(buf, distance)
+}
+
 /// Compute Rao-Stirling interdisciplinarity end-to-end from each focal paper's cited/citing
 /// target paper list and paper-to-field CSR membership.
 ///
@@ -1213,25 +1238,13 @@ pub fn rao_stirling_interdisciplinarity(
     if n_focus == 0 {
         return Ok(Vec::new());
     }
-    let n_papers = pf.n_papers();
 
     let results = (0..n_focus)
         .into_par_iter()
         .map_init(Vec::<(u32, f64)>::new, |buf, i| {
             let start = focus_target_offsets[i] as usize;
             let end = focus_target_offsets[i + 1] as usize;
-            buf.clear();
-            for &target in &focus_targets[start..end] {
-                let t = target as usize;
-                if t >= n_papers {
-                    continue;
-                }
-                let w = pf.weight_of(t);
-                for &fid in pf.fields_of(t) {
-                    buf.push((fid, w));
-                }
-            }
-            eval_rao_stirling_sparse(buf, distance)
+            eval_focus_targets_rs(&focus_targets[start..end], &pf, distance, buf)
         })
         .collect();
     Ok(results)
@@ -1281,7 +1294,6 @@ pub fn rao_stirling_interdisciplinarity_temporal(
     if n_focus == 0 {
         return Ok(Vec::new());
     }
-    let n_papers = pf.n_papers();
 
     let results = (0..n_focus)
         .into_par_iter()
@@ -1289,18 +1301,7 @@ pub fn rao_stirling_interdisciplinarity_temporal(
             let &dist = year_map.get(&focus_years[i])?;
             let start = focus_target_offsets[i] as usize;
             let end = focus_target_offsets[i + 1] as usize;
-            buf.clear();
-            for &target in &focus_targets[start..end] {
-                let t = target as usize;
-                if t >= n_papers {
-                    continue;
-                }
-                let w = pf.weight_of(t);
-                for &fid in pf.fields_of(t) {
-                    buf.push((fid, w));
-                }
-            }
-            eval_rao_stirling_sparse(buf, dist)
+            eval_focus_targets_rs(&focus_targets[start..end], &pf, dist, buf)
         })
         .collect();
     Ok(results)
@@ -1445,6 +1446,7 @@ struct PivotScratch {
     sorted_papers: Vec<(i16, u32)>,
     hist_counts: FxHashMap<u32, u32>,
     paper_items_buf: Vec<u32>,
+    rle_buf: Vec<(u32, u32)>,
 }
 
 #[inline]
@@ -1689,6 +1691,7 @@ fn compute_author_pivot_with_scratch(
             .paper_items_buf
             .extend_from_slice(&paper_items[s..e]);
         scratch.paper_items_buf.sort_unstable();
+        rle_sorted(&scratch.paper_items_buf, &mut scratch.rle_buf);
 
         let sim_opt = match (config.metric, item_weights) {
             (PivotMetric::Cosine, None) => {
@@ -1697,20 +1700,12 @@ fn compute_author_pivot_with_scratch(
                 } else {
                     let mut v_norm_sq: u128 = 0;
                     let mut dot: u128 = 0;
-                    let mut idx = 0;
-                    let m = scratch.paper_items_buf.len();
-                    while idx < m {
-                        let item = scratch.paper_items_buf[idx];
-                        let mut end_run = idx + 1;
-                        while end_run < m && scratch.paper_items_buf[end_run] == item {
-                            end_run += 1;
-                        }
-                        let cnt = (end_run - idx) as u128;
+                    for &(item, cnt_u32) in &scratch.rle_buf {
+                        let cnt = u128::from(cnt_u32);
                         v_norm_sq += cnt * cnt;
                         if let Some(&r_cnt) = scratch.hist_counts.get(&item) {
                             dot += cnt * u128::from(r_cnt);
                         }
-                        idx = end_run;
                     }
                     if v_norm_sq == 0 {
                         None
@@ -1729,24 +1724,16 @@ fn compute_author_pivot_with_scratch(
                 } else {
                     let mut v_norm_sq = 0.0_f64;
                     let mut dot = 0.0_f64;
-                    let mut idx = 0;
-                    let m = scratch.paper_items_buf.len();
-                    while idx < m {
-                        let item = scratch.paper_items_buf[idx];
-                        let mut end_run = idx + 1;
-                        while end_run < m && scratch.paper_items_buf[end_run] == item {
-                            end_run += 1;
-                        }
+                    for &(item, cnt_u32) in &scratch.rle_buf {
                         let w = weights[item as usize];
                         if w > 0.0 {
-                            let cnt = (end_run - idx) as f64;
+                            let cnt = f64::from(cnt_u32);
                             let wc = w * cnt;
                             v_norm_sq += wc * wc;
                             if let Some(&r_cnt) = scratch.hist_counts.get(&item) {
                                 dot += (w * w) * cnt * f64::from(r_cnt);
                             }
                         }
-                        idx = end_run;
                     }
                     if v_norm_sq <= 0.0 {
                         None
@@ -1756,21 +1743,12 @@ fn compute_author_pivot_with_scratch(
                 }
             }
             (PivotMetric::Jaccard, None) => {
-                let mut v_distinct: usize = 0;
+                let v_distinct = scratch.rle_buf.len();
                 let mut inter: usize = 0;
-                let mut idx = 0;
-                let m = scratch.paper_items_buf.len();
-                while idx < m {
-                    let item = scratch.paper_items_buf[idx];
-                    let mut end_run = idx + 1;
-                    while end_run < m && scratch.paper_items_buf[end_run] == item {
-                        end_run += 1;
-                    }
-                    v_distinct += 1;
+                for &(item, _) in &scratch.rle_buf {
                     if scratch.hist_counts.contains_key(&item) {
                         inter += 1;
                     }
-                    idx = end_run;
                 }
                 let union = v_distinct + scratch.hist_counts.len() - inter;
                 if union == 0 {
@@ -1785,14 +1763,7 @@ fn compute_author_pivot_with_scratch(
                 } else {
                     let mut v_w_sum = 0.0_f64;
                     let mut inter_w = 0.0_f64;
-                    let mut idx = 0;
-                    let m = scratch.paper_items_buf.len();
-                    while idx < m {
-                        let item = scratch.paper_items_buf[idx];
-                        let mut end_run = idx + 1;
-                        while end_run < m && scratch.paper_items_buf[end_run] == item {
-                            end_run += 1;
-                        }
+                    for &(item, _) in &scratch.rle_buf {
                         let w = weights[item as usize];
                         if w > 0.0 {
                             v_w_sum += w;
@@ -1800,7 +1771,6 @@ fn compute_author_pivot_with_scratch(
                                 inter_w += w;
                             }
                         }
-                        idx = end_run;
                     }
                     if v_w_sum <= 0.0 {
                         None

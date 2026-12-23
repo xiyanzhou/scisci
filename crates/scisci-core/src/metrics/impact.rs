@@ -388,20 +388,20 @@ pub fn compute_p_index_f64(offsets: &[u64], citations: &[f64]) -> Result<Vec<u32
     Ok(result)
 }
 
-/// Compute Q-factor (Sinatra et al. 2016 *Science*):
-/// $$Q_a = \exp\!\left(\frac{1}{|P_a^+|} \sum_{p : c_p > 0} \ln(c_p) - \mu_p\right)$$
-///
-/// Returns `None` if there are no strictly positive finite citations or if `mu_p` is non-finite.
 #[inline]
-pub fn q_factor(citations: &[f64], mu_p: f64) -> Option<f64> {
+fn q_factor_slice<T: Copy>(
+    citations: &[T],
+    mu_p: f64,
+    positive_ln: impl Fn(T) -> Option<f64>,
+) -> Option<f64> {
     if !mu_p.is_finite() {
         return None;
     }
     let mut sum_ln = 0.0_f64;
     let mut count: u64 = 0;
     for &c in citations {
-        if c.is_finite() && c > 0.0 {
-            sum_ln += c.ln();
+        if let Some(ln_c) = positive_ln(c) {
+            sum_ln += ln_c;
             count += 1;
         }
     }
@@ -412,27 +412,74 @@ pub fn q_factor(citations: &[f64], mu_p: f64) -> Option<f64> {
     }
 }
 
+fn compute_q_factor_generic<T: Copy + Sync>(
+    offsets: &[u64],
+    citations: &[T],
+    baseline: QFactorBaseline,
+    positive_ln: impl Fn(T) -> Option<f64> + Sync,
+) -> Result<Vec<Option<f64>>> {
+    let n_entities = validate_offsets(offsets, citations.len())?;
+    if n_entities == 0 {
+        return Ok(Vec::new());
+    }
+    let mu_p = match baseline {
+        QFactorBaseline::Zero => 0.0,
+        QFactorBaseline::Fixed(v) => {
+            if !v.is_finite() {
+                return Err(ScisciError::InvalidInput(
+                    "Q-factor baseline mu_p must be finite".to_string(),
+                ));
+            }
+            v
+        }
+        QFactorBaseline::GlobalMean => {
+            let start = offsets[0] as usize;
+            let end = offsets[n_entities] as usize;
+            let (sum_ln, count) = citations[start..end]
+                .par_iter()
+                .fold(
+                    || (0.0_f64, 0_u64),
+                    |(acc, cnt), &c| match positive_ln(c) {
+                        Some(ln_c) => (acc + ln_c, cnt + 1),
+                        None => (acc, cnt),
+                    },
+                )
+                .reduce(|| (0.0_f64, 0_u64), |(s1, c1), (s2, c2)| (s1 + s2, c1 + c2));
+            if count == 0 {
+                return Ok(vec![None; n_entities]);
+            }
+            sum_ln / (count as f64)
+        }
+    };
+
+    let result = (0..n_entities)
+        .into_par_iter()
+        .map(|i| {
+            let start = offsets[i] as usize;
+            let end = offsets[i + 1] as usize;
+            q_factor_slice(&citations[start..end], mu_p, &positive_ln)
+        })
+        .collect();
+    Ok(result)
+}
+
+/// Compute Q-factor (Sinatra et al. 2016 *Science*):
+/// $$Q_a = \exp\!\left(\frac{1}{|P_a^+|} \sum_{p : c_p > 0} \ln(c_p) - \mu_p\right)$$
+///
+/// Returns `None` if there are no strictly positive finite citations or if `mu_p` is non-finite.
+#[inline]
+pub fn q_factor(citations: &[f64], mu_p: f64) -> Option<f64> {
+    q_factor_slice(citations, mu_p, |c| {
+        (c.is_finite() && c > 0.0).then(|| c.ln())
+    })
+}
+
 /// Compute Q-factor for integer citation counts.
 ///
 /// Returns `None` if there are no strictly positive citations or if `mu_p` is non-finite.
 #[inline]
 pub fn q_factor_u32(citations: &[u32], mu_p: f64) -> Option<f64> {
-    if !mu_p.is_finite() {
-        return None;
-    }
-    let mut sum_ln = 0.0_f64;
-    let mut count: u64 = 0;
-    for &c in citations {
-        if c > 0 {
-            sum_ln += f64::from(c).ln();
-            count += 1;
-        }
-    }
-    if count == 0 {
-        None
-    } else {
-        Some((sum_ln / (count as f64) - mu_p).exp())
-    }
+    q_factor_slice(citations, mu_p, |c| (c > 0).then(|| f64::from(c).ln()))
 }
 
 /// Batch compute Q-factor across CSR-grouped entities in parallel via Rayon.
@@ -444,52 +491,9 @@ pub fn compute_q_factor(
     citations: &[f64],
     baseline: QFactorBaseline,
 ) -> Result<Vec<Option<f64>>> {
-    let n_entities = validate_offsets(offsets, citations.len())?;
-    if n_entities == 0 {
-        return Ok(Vec::new());
-    }
-    let mu_p = match baseline {
-        QFactorBaseline::Zero => 0.0,
-        QFactorBaseline::Fixed(v) => {
-            if !v.is_finite() {
-                return Err(ScisciError::InvalidInput(
-                    "Q-factor baseline mu_p must be finite".to_string(),
-                ));
-            }
-            v
-        }
-        QFactorBaseline::GlobalMean => {
-            let start = offsets[0] as usize;
-            let end = offsets[n_entities] as usize;
-            let (sum_ln, count) = citations[start..end]
-                .par_iter()
-                .fold(
-                    || (0.0_f64, 0_u64),
-                    |(acc, cnt), &c| {
-                        if c.is_finite() && c > 0.0 {
-                            (acc + c.ln(), cnt + 1)
-                        } else {
-                            (acc, cnt)
-                        }
-                    },
-                )
-                .reduce(|| (0.0_f64, 0_u64), |(s1, c1), (s2, c2)| (s1 + s2, c1 + c2));
-            if count == 0 {
-                return Ok(vec![None; n_entities]);
-            }
-            sum_ln / (count as f64)
-        }
-    };
-
-    let result = (0..n_entities)
-        .into_par_iter()
-        .map(|i| {
-            let start = offsets[i] as usize;
-            let end = offsets[i + 1] as usize;
-            q_factor(&citations[start..end], mu_p)
-        })
-        .collect();
-    Ok(result)
+    compute_q_factor_generic(offsets, citations, baseline, |c| {
+        (c.is_finite() && c > 0.0).then(|| c.ln())
+    })
 }
 
 /// Batch compute Q-factor for integer citation counts across CSR-grouped entities.
@@ -498,52 +502,9 @@ pub fn compute_q_factor_u32(
     citations: &[u32],
     baseline: QFactorBaseline,
 ) -> Result<Vec<Option<f64>>> {
-    let n_entities = validate_offsets(offsets, citations.len())?;
-    if n_entities == 0 {
-        return Ok(Vec::new());
-    }
-    let mu_p = match baseline {
-        QFactorBaseline::Zero => 0.0,
-        QFactorBaseline::Fixed(v) => {
-            if !v.is_finite() {
-                return Err(ScisciError::InvalidInput(
-                    "Q-factor baseline mu_p must be finite".to_string(),
-                ));
-            }
-            v
-        }
-        QFactorBaseline::GlobalMean => {
-            let start = offsets[0] as usize;
-            let end = offsets[n_entities] as usize;
-            let (sum_ln, count) = citations[start..end]
-                .par_iter()
-                .fold(
-                    || (0.0_f64, 0_u64),
-                    |(acc, cnt), &c| {
-                        if c > 0 {
-                            (acc + f64::from(c).ln(), cnt + 1)
-                        } else {
-                            (acc, cnt)
-                        }
-                    },
-                )
-                .reduce(|| (0.0_f64, 0_u64), |(s1, c1), (s2, c2)| (s1 + s2, c1 + c2));
-            if count == 0 {
-                return Ok(vec![None; n_entities]);
-            }
-            sum_ln / (count as f64)
-        }
-    };
-
-    let result = (0..n_entities)
-        .into_par_iter()
-        .map(|i| {
-            let start = offsets[i] as usize;
-            let end = offsets[i + 1] as usize;
-            q_factor_u32(&citations[start..end], mu_p)
-        })
-        .collect();
-    Ok(result)
+    compute_q_factor_generic(offsets, citations, baseline, |c| {
+        (c > 0).then(|| f64::from(c).ln())
+    })
 }
 
 /// Compute the Sleeping Beauty coefficient $B$ and relative awakening time $t_a$

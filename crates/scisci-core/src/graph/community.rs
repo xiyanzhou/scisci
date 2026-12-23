@@ -4,9 +4,14 @@
 //! configurable Reichardt-Bornholdt resolution $\gamma$, zero external PRNG crates, and exact
 //! modularity invariant preservation across hierarchical coarsening levels.
 
+use std::borrow::Cow;
+
 use rustc_hash::FxHashMap;
 
 use crate::graph::csr::{CsrGraph, WeightedCsr};
+use crate::internal::rng::SplitMix64;
+use crate::internal::scratch::next_gen;
+use crate::internal::sorted::renumber_deterministic;
 use crate::{NodeId, Result, ScisciError};
 
 /// Configuration for Louvain modularity optimization.
@@ -51,35 +56,6 @@ pub struct CommunityResult {
     pub modularity: f64,
     /// Number of hierarchical aggregation levels executed.
     pub levels: usize,
-}
-
-/// Minimal deterministic SplitMix64 PRNG (zero external dependencies).
-struct SplitMix64 {
-    state: u64,
-}
-
-impl SplitMix64 {
-    #[inline]
-    fn new(seed: u64) -> Self {
-        Self { state: seed }
-    }
-
-    #[inline]
-    fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    fn shuffle_u32(&mut self, slice: &mut [u32]) {
-        let n = slice.len();
-        for i in (1..n).rev() {
-            let j = (self.next_u64() as usize) % (i + 1);
-            slice.swap(i, j);
-        }
-    }
 }
 
 fn validate_louvain_config(config: &LouvainConfig) -> Result<()> {
@@ -271,31 +247,6 @@ pub fn louvain_unweighted(graph: &CsrGraph, config: &LouvainConfig) -> Result<Co
     louvain_on_symmetric(orig_sym, config)
 }
 
-/// Deterministically renumbers `labels` into `0..num_communities` in ascending order of each
-/// community's smallest member vertex index.
-fn renumber_deterministic(labels: &mut [u32]) -> usize {
-    if labels.is_empty() {
-        return 0;
-    }
-    let max_id = labels.iter().copied().max().unwrap_or(0) as usize;
-    const UNSET: u32 = u32::MAX;
-    let mut remap = vec![UNSET; max_id + 1];
-    let mut next_id = 0u32;
-    for label in labels.iter_mut() {
-        let old = *label as usize;
-        let mapped = if remap[old] == UNSET {
-            let id = next_id;
-            next_id += 1;
-            remap[old] = id;
-            id
-        } else {
-            remap[old]
-        };
-        *label = mapped;
-    }
-    next_id as usize
-}
-
 /// Core hierarchical Louvain loop operating on a symmetric non-negative [`WeightedCsr`].
 fn louvain_on_symmetric(orig_sym: WeightedCsr, config: &LouvainConfig) -> Result<CommunityResult> {
     let orig_n = orig_sym.num_nodes();
@@ -313,7 +264,7 @@ fn louvain_on_symmetric(orig_sym: WeightedCsr, config: &LouvainConfig) -> Result
 
     let mut global_labels: Vec<u32> = (0..orig_n as u32).collect();
     let mut rng = config.seed.map(SplitMix64::new);
-    let mut current_graph = orig_sym.clone();
+    let mut current_graph: Cow<'_, WeightedCsr> = Cow::Borrowed(&orig_sym);
     let mut levels_executed = 0usize;
 
     let inv_two_m = 1.0 / two_m;
@@ -342,7 +293,7 @@ fn louvain_on_symmetric(orig_sym: WeightedCsr, config: &LouvainConfig) -> Result
 
         for _pass in 0..config.max_iter_per_level {
             if let Some(ref mut prng) = rng {
-                prng.shuffle_u32(&mut order);
+                prng.shuffle(&mut order);
             }
 
             let mut pass_moved = false;
@@ -366,15 +317,11 @@ fn louvain_on_symmetric(orig_sym: WeightedCsr, config: &LouvainConfig) -> Result
                 }
 
                 // Advance generation stamp for O(deg(u)) neighbor-community accumulation.
-                stamp_gen = stamp_gen.wrapping_add(1);
-                if stamp_gen == 0 {
-                    comm_stamp.fill(0);
-                    stamp_gen = 1;
-                }
+                let cur_gen = next_gen(&mut comm_stamp, &mut stamp_gen);
                 neighbor_comms.clear();
 
                 // Always register `old_c` so its weight `k_{u, old_c}` is known.
-                comm_stamp[old_c_idx] = stamp_gen;
+                comm_stamp[old_c_idx] = cur_gen;
                 comm_weights[old_c_idx] = 0.0;
                 neighbor_comms.push(old_c);
 
@@ -384,8 +331,8 @@ fn louvain_on_symmetric(orig_sym: WeightedCsr, config: &LouvainConfig) -> Result
                     }
                     let c = comm[v as usize];
                     let c_idx = c as usize;
-                    if comm_stamp[c_idx] != stamp_gen {
-                        comm_stamp[c_idx] = stamp_gen;
+                    if comm_stamp[c_idx] != cur_gen {
+                        comm_stamp[c_idx] = cur_gen;
                         comm_weights[c_idx] = w;
                         neighbor_comms.push(c);
                     } else {
@@ -493,14 +440,14 @@ fn louvain_on_symmetric(orig_sym: WeightedCsr, config: &LouvainConfig) -> Result
             }
         }
 
-        current_graph = WeightedCsr::from_triplets(
+        current_graph = Cow::Owned(WeightedCsr::from_triplets(
             num_new_comms,
             num_new_comms,
             &coarse_rows,
             &coarse_cols,
             &coarse_weights,
             false, // MUST retain super-node self-loops for exact modularity invariance!
-        )?;
+        )?);
     }
 
     let num_communities = renumber_deterministic(&mut global_labels);

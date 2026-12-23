@@ -11,6 +11,7 @@
 use rayon::prelude::*;
 
 use crate::graph::csr::{AdjacencyView, CsrGraph, WeightedCsr};
+use crate::internal::sorted::renumber_deterministic;
 use crate::{NodeId, Result, ScisciError};
 
 /// Minimum edge/node workload before Rayon parallel SpMV is engaged per power iteration.
@@ -112,55 +113,259 @@ pub struct ComponentsResult {
     pub num_components: usize,
 }
 
-fn validate_and_l1_normalize(vec: &[f64], expected_len: usize, name: &str) -> Result<Vec<f64>> {
+fn validate_and_normalize(
+    vec: &[f64],
+    expected_len: usize,
+    name: &str,
+    l2: bool,
+) -> Result<Vec<f64>> {
     if vec.len() != expected_len {
         return Err(ScisciError::InvalidInput(format!(
             "{name} length ({}) must equal num_nodes ({expected_len})",
             vec.len()
         )));
     }
-    let mut sum = 0.0f64;
+    let mut acc = 0.0f64;
     for (idx, &v) in vec.iter().enumerate() {
         if !v.is_finite() || v < 0.0 {
             return Err(ScisciError::InvalidInput(format!(
                 "{name}[{idx}] must be finite and non-negative, got {v}"
             )));
         }
-        sum += v;
+        acc += if l2 { v * v } else { v };
     }
-    if sum <= 0.0 {
-        return Err(ScisciError::InvalidInput(format!(
-            "{name} must have strictly positive sum"
-        )));
-    }
-    let inv = 1.0 / sum;
-    Ok(vec.iter().map(|&v| v * inv).collect())
-}
-
-fn validate_and_l2_normalize(vec: &[f64], expected_len: usize, name: &str) -> Result<Vec<f64>> {
-    if vec.len() != expected_len {
-        return Err(ScisciError::InvalidInput(format!(
-            "{name} length ({}) must equal num_nodes ({expected_len})",
-            vec.len()
-        )));
-    }
-    let mut norm_sq = 0.0f64;
-    for (idx, &v) in vec.iter().enumerate() {
-        if !v.is_finite() || v < 0.0 {
-            return Err(ScisciError::InvalidInput(format!(
-                "{name}[{idx}] must be finite and non-negative, got {v}"
-            )));
-        }
-        norm_sq += v * v;
-    }
-    let norm = norm_sq.sqrt();
+    let norm = if l2 { acc.sqrt() } else { acc };
     if norm <= 0.0 {
+        let kind = if l2 { "L2 norm" } else { "sum" };
         return Err(ScisciError::InvalidInput(format!(
-            "{name} must have strictly positive L2 norm"
+            "{name} must have strictly positive {kind}"
         )));
     }
     let inv = 1.0 / norm;
     Ok(vec.iter().map(|&v| v * inv).collect())
+}
+
+fn pagerank_power_iter<F>(
+    n: usize,
+    nnz: usize,
+    inv_out: &[f64],
+    dangling_nodes: &[NodeId],
+    config: &PageRankConfig<'_>,
+    incoming_fn: F,
+) -> Result<CentralityResult>
+where
+    F: Fn(NodeId, &[f64]) -> f64 + Sync,
+{
+    let uniform = 1.0 / (n as f64);
+    let pers = match config.personalization {
+        Some(p) => Some(validate_and_normalize(p, n, "personalization", false)?),
+        None => None,
+    };
+    let dang_vec = match config.dangling {
+        Some(d) => Some(validate_and_normalize(d, n, "dangling", false)?),
+        None => pers.clone(),
+    };
+    let mut x = match config.initialization {
+        Some(init) => validate_and_normalize(init, n, "initialization", false)?,
+        None => vec![uniform; n],
+    };
+
+    if config.max_iter == 0 {
+        return Ok(CentralityResult {
+            scores: x,
+            converged: false,
+            iterations: 0,
+        });
+    }
+
+    let alpha = config.alpha;
+    let one_minus_alpha = 1.0 - alpha;
+    let threshold = if config.tol_scaled_by_n {
+        config.tol * (n as f64)
+    } else {
+        config.tol
+    };
+    let use_par = nnz >= PAR_SPMV_EDGE_THRESHOLD || n >= PAR_SPMV_EDGE_THRESHOLD;
+
+    let mut scaled_x = vec![0.0f64; n];
+    let mut x_next = vec![0.0f64; n];
+    let pers_ref = pers.as_deref();
+    let dang_ref = dang_vec.as_deref();
+
+    for iter in 0..config.max_iter {
+        let dangling_mass: f64 = dangling_nodes.iter().map(|&i| x[i as usize]).sum();
+        let alpha_dangling = alpha * dangling_mass;
+
+        for i in 0..n {
+            scaled_x[i] = x[i] * inv_out[i];
+        }
+
+        let eval_row = |j: usize| -> f64 {
+            let incoming = incoming_fn(j as NodeId, &scaled_x);
+            let d_j = dang_ref.map_or(uniform, |d| d[j]);
+            let p_j = pers_ref.map_or(uniform, |p| p[j]);
+            alpha * incoming + alpha_dangling * d_j + one_minus_alpha * p_j
+        };
+
+        if use_par {
+            x_next
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(j, slot)| *slot = eval_row(j));
+        } else {
+            for (j, slot) in x_next.iter_mut().enumerate() {
+                *slot = eval_row(j);
+            }
+        }
+
+        // Guard against cumulative floating-point L1 drift over long runs.
+        let sum: f64 = x_next.iter().sum();
+        if sum > 0.0 && (sum - 1.0).abs() > 1e-12 {
+            let inv_sum = 1.0 / sum;
+            for v in &mut x_next {
+                *v *= inv_sum;
+            }
+        }
+
+        let err: f64 = if use_par {
+            x_next
+                .par_iter()
+                .zip(x.par_iter())
+                .map(|(&a, &b)| (a - b).abs())
+                .sum()
+        } else {
+            x_next
+                .iter()
+                .zip(x.iter())
+                .map(|(&a, &b)| (a - b).abs())
+                .sum()
+        };
+
+        std::mem::swap(&mut x, &mut x_next);
+        if err < threshold {
+            return Ok(CentralityResult {
+                scores: x,
+                converged: true,
+                iterations: iter + 1,
+            });
+        }
+    }
+
+    Ok(CentralityResult {
+        scores: x,
+        converged: false,
+        iterations: config.max_iter,
+    })
+}
+
+fn eigenvector_power_iter<F>(
+    n: usize,
+    nnz: usize,
+    config: &EigenvectorConfig<'_>,
+    incoming_fn: F,
+) -> Result<CentralityResult>
+where
+    F: Fn(NodeId, &[f64]) -> f64 + Sync,
+{
+    if nnz == 0 {
+        return Ok(CentralityResult {
+            scores: vec![0.0; n],
+            converged: true,
+            iterations: 0,
+        });
+    }
+
+    let mut x = match config.initialization {
+        Some(init) => validate_and_normalize(init, n, "initialization", true)?,
+        None => vec![1.0 / (n as f64).sqrt(); n],
+    };
+
+    if config.max_iter == 0 {
+        return Ok(CentralityResult {
+            scores: x,
+            converged: false,
+            iterations: 0,
+        });
+    }
+
+    let shift = config.shift;
+    let threshold = if config.tol_scaled_by_n {
+        config.tol * (n as f64)
+    } else {
+        config.tol
+    };
+    let use_par = nnz >= PAR_SPMV_EDGE_THRESHOLD || n >= PAR_SPMV_EDGE_THRESHOLD;
+    let mut x_next = vec![0.0f64; n];
+
+    for iter in 0..config.max_iter {
+        let eval_row = |j: usize| -> f64 {
+            let mut val = incoming_fn(j as NodeId, &x);
+            if shift {
+                val += x[j];
+            }
+            val
+        };
+
+        if use_par {
+            x_next
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(j, slot)| *slot = eval_row(j));
+        } else {
+            for (j, slot) in x_next.iter_mut().enumerate() {
+                *slot = eval_row(j);
+            }
+        }
+
+        let norm_sq: f64 = if use_par {
+            x_next.par_iter().map(|&v| v * v).sum()
+        } else {
+            x_next.iter().map(|&v| v * v).sum()
+        };
+        let norm = norm_sq.sqrt();
+        if norm == 0.0 {
+            x_next.fill(0.0);
+            return Ok(CentralityResult {
+                scores: x_next,
+                converged: true,
+                iterations: iter + 1,
+            });
+        }
+
+        let inv_norm = 1.0 / norm;
+        let err: f64 = if use_par {
+            x_next
+                .par_iter_mut()
+                .zip(x.par_iter())
+                .map(|(next_v, &prev_v)| {
+                    *next_v *= inv_norm;
+                    (*next_v - prev_v).abs()
+                })
+                .sum()
+        } else {
+            let mut acc = 0.0f64;
+            for (next_v, &prev_v) in x_next.iter_mut().zip(x.iter()) {
+                *next_v *= inv_norm;
+                acc += (*next_v - prev_v).abs();
+            }
+            acc
+        };
+
+        std::mem::swap(&mut x, &mut x_next);
+        if err < threshold {
+            return Ok(CentralityResult {
+                scores: x,
+                converged: true,
+                iterations: iter + 1,
+            });
+        }
+    }
+
+    Ok(CentralityResult {
+        scores: x,
+        converged: false,
+        iterations: config.max_iter,
+    })
 }
 
 fn validate_pagerank_params(config: &PageRankConfig<'_>) -> Result<()> {
@@ -243,28 +448,6 @@ pub fn sparse_pagerank_with_csc(
         out_strengths[src as usize] += w;
     }
 
-    let uniform = 1.0 / (n as f64);
-    let pers = match config.personalization {
-        Some(p) => Some(validate_and_l1_normalize(p, n, "personalization")?),
-        None => None,
-    };
-    let dang_vec = match config.dangling {
-        Some(d) => Some(validate_and_l1_normalize(d, n, "dangling")?),
-        None => pers.clone(),
-    };
-    let mut x = match config.initialization {
-        Some(init) => validate_and_l1_normalize(init, n, "initialization")?,
-        None => vec![uniform; n],
-    };
-
-    if config.max_iter == 0 {
-        return Ok(CentralityResult {
-            scores: x,
-            converged: false,
-            iterations: 0,
-        });
-    }
-
     let mut inv_out_strength = vec![0.0f64; n];
     let mut dangling_nodes = Vec::new();
     for (i, &s) in out_strengths.iter().enumerate() {
@@ -275,92 +458,20 @@ pub fn sparse_pagerank_with_csc(
         }
     }
 
-    let alpha = config.alpha;
-    let one_minus_alpha = 1.0 - alpha;
-    let threshold = if config.tol_scaled_by_n {
-        config.tol * (n as f64)
-    } else {
-        config.tol
-    };
-    let use_par = csc.nnz() >= PAR_SPMV_EDGE_THRESHOLD || n >= PAR_SPMV_EDGE_THRESHOLD;
-
-    let mut scaled_x = vec![0.0f64; n];
-    let mut x_next = vec![0.0f64; n];
-    let pers_ref = pers.as_deref();
-    let dang_ref = dang_vec.as_deref();
-
-    for iter in 0..config.max_iter {
-        let dangling_mass: f64 = dangling_nodes.iter().map(|&i| x[i as usize]).sum();
-        let alpha_dangling = alpha * dangling_mass;
-
-        for i in 0..n {
-            scaled_x[i] = x[i] * inv_out_strength[i];
-        }
-
-        if use_par {
-            x_next.par_iter_mut().enumerate().for_each(|(j, slot)| {
-                let incoming: f64 = csc
-                    .row_targets(j as NodeId)
-                    .iter()
-                    .zip(csc.row_weights(j as NodeId).iter())
-                    .map(|(&src, &w)| scaled_x[src as usize] * w)
-                    .sum();
-                let d_j = dang_ref.map_or(uniform, |d| d[j]);
-                let p_j = pers_ref.map_or(uniform, |p| p[j]);
-                *slot = alpha * incoming + alpha_dangling * d_j + one_minus_alpha * p_j;
-            });
-        } else {
-            for (j, slot) in x_next.iter_mut().enumerate() {
-                let incoming: f64 = csc
-                    .row_targets(j as NodeId)
-                    .iter()
-                    .zip(csc.row_weights(j as NodeId).iter())
-                    .map(|(&src, &w)| scaled_x[src as usize] * w)
-                    .sum();
-                let d_j = dang_ref.map_or(uniform, |d| d[j]);
-                let p_j = pers_ref.map_or(uniform, |p| p[j]);
-                *slot = alpha * incoming + alpha_dangling * d_j + one_minus_alpha * p_j;
-            }
-        }
-
-        // Guard against cumulative floating-point L1 drift over long runs.
-        let sum: f64 = x_next.iter().sum();
-        if sum > 0.0 && (sum - 1.0).abs() > 1e-12 {
-            let inv_sum = 1.0 / sum;
-            for v in &mut x_next {
-                *v *= inv_sum;
-            }
-        }
-
-        let err: f64 = if use_par {
-            x_next
-                .par_iter()
-                .zip(x.par_iter())
-                .map(|(&a, &b)| (a - b).abs())
-                .sum()
-        } else {
-            x_next
+    pagerank_power_iter(
+        n,
+        csc.nnz(),
+        &inv_out_strength,
+        &dangling_nodes,
+        config,
+        |j, scaled_x| {
+            csc.row_targets(j)
                 .iter()
-                .zip(x.iter())
-                .map(|(&a, &b)| (a - b).abs())
+                .zip(csc.row_weights(j).iter())
+                .map(|(&src, &w)| scaled_x[src as usize] * w)
                 .sum()
-        };
-
-        std::mem::swap(&mut x, &mut x_next);
-        if err < threshold {
-            return Ok(CentralityResult {
-                scores: x,
-                converged: true,
-                iterations: iter + 1,
-            });
-        }
-    }
-
-    Ok(CentralityResult {
-        scores: x,
-        converged: false,
-        iterations: config.max_iter,
-    })
+        },
+    )
 }
 
 /// Computes PageRank on an unweighted square [`CsrGraph`] using zero weight storage (`4 bytes/edge`).
@@ -387,28 +498,6 @@ pub fn sparse_pagerank_unweighted(
     }
 
     let csc = graph.transpose();
-    let uniform = 1.0 / (n as f64);
-    let pers = match config.personalization {
-        Some(p) => Some(validate_and_l1_normalize(p, n, "personalization")?),
-        None => None,
-    };
-    let dang_vec = match config.dangling {
-        Some(d) => Some(validate_and_l1_normalize(d, n, "dangling")?),
-        None => pers.clone(),
-    };
-    let mut x = match config.initialization {
-        Some(init) => validate_and_l1_normalize(init, n, "initialization")?,
-        None => vec![uniform; n],
-    };
-
-    if config.max_iter == 0 {
-        return Ok(CentralityResult {
-            scores: x,
-            converged: false,
-            iterations: 0,
-        });
-    }
-
     let mut inv_out_deg = vec![0.0f64; n];
     let mut dangling_nodes = Vec::new();
     for (i, inv_slot) in inv_out_deg.iter_mut().enumerate() {
@@ -420,89 +509,19 @@ pub fn sparse_pagerank_unweighted(
         }
     }
 
-    let alpha = config.alpha;
-    let one_minus_alpha = 1.0 - alpha;
-    let threshold = if config.tol_scaled_by_n {
-        config.tol * (n as f64)
-    } else {
-        config.tol
-    };
-    let use_par = csc.num_edges() >= PAR_SPMV_EDGE_THRESHOLD || n >= PAR_SPMV_EDGE_THRESHOLD;
-
-    let mut scaled_x = vec![0.0f64; n];
-    let mut x_next = vec![0.0f64; n];
-    let pers_ref = pers.as_deref();
-    let dang_ref = dang_vec.as_deref();
-
-    for iter in 0..config.max_iter {
-        let dangling_mass: f64 = dangling_nodes.iter().map(|&i| x[i as usize]).sum();
-        let alpha_dangling = alpha * dangling_mass;
-
-        for i in 0..n {
-            scaled_x[i] = x[i] * inv_out_deg[i];
-        }
-
-        if use_par {
-            x_next.par_iter_mut().enumerate().for_each(|(j, slot)| {
-                let incoming: f64 = csc
-                    .neighbors(j as NodeId)
-                    .iter()
-                    .map(|&src| scaled_x[src as usize])
-                    .sum();
-                let d_j = dang_ref.map_or(uniform, |d| d[j]);
-                let p_j = pers_ref.map_or(uniform, |p| p[j]);
-                *slot = alpha * incoming + alpha_dangling * d_j + one_minus_alpha * p_j;
-            });
-        } else {
-            for (j, slot) in x_next.iter_mut().enumerate() {
-                let incoming: f64 = csc
-                    .neighbors(j as NodeId)
-                    .iter()
-                    .map(|&src| scaled_x[src as usize])
-                    .sum();
-                let d_j = dang_ref.map_or(uniform, |d| d[j]);
-                let p_j = pers_ref.map_or(uniform, |p| p[j]);
-                *slot = alpha * incoming + alpha_dangling * d_j + one_minus_alpha * p_j;
-            }
-        }
-
-        let sum: f64 = x_next.iter().sum();
-        if sum > 0.0 && (sum - 1.0).abs() > 1e-12 {
-            let inv_sum = 1.0 / sum;
-            for v in &mut x_next {
-                *v *= inv_sum;
-            }
-        }
-
-        let err: f64 = if use_par {
-            x_next
-                .par_iter()
-                .zip(x.par_iter())
-                .map(|(&a, &b)| (a - b).abs())
-                .sum()
-        } else {
-            x_next
+    pagerank_power_iter(
+        n,
+        csc.num_edges(),
+        &inv_out_deg,
+        &dangling_nodes,
+        config,
+        |j, scaled_x| {
+            csc.neighbors(j)
                 .iter()
-                .zip(x.iter())
-                .map(|(&a, &b)| (a - b).abs())
+                .map(|&src| scaled_x[src as usize])
                 .sum()
-        };
-
-        std::mem::swap(&mut x, &mut x_next);
-        if err < threshold {
-            return Ok(CentralityResult {
-                scores: x,
-                converged: true,
-                iterations: iter + 1,
-            });
-        }
-    }
-
-    Ok(CentralityResult {
-        scores: x,
-        converged: false,
-        iterations: config.max_iter,
-    })
+        },
+    )
 }
 
 fn validate_eigenvector_params(config: &EigenvectorConfig<'_>) -> Result<()> {
@@ -575,113 +594,12 @@ pub fn sparse_eigenvector_centrality_with_csc(
         }
     }
 
-    if csc.nnz() == 0 {
-        return Ok(CentralityResult {
-            scores: vec![0.0; n],
-            converged: true,
-            iterations: 0,
-        });
-    }
-
-    let mut x = match config.initialization {
-        Some(init) => validate_and_l2_normalize(init, n, "initialization")?,
-        None => vec![1.0 / (n as f64).sqrt(); n],
-    };
-
-    if config.max_iter == 0 {
-        return Ok(CentralityResult {
-            scores: x,
-            converged: false,
-            iterations: 0,
-        });
-    }
-
-    let shift = config.shift;
-    let threshold = if config.tol_scaled_by_n {
-        config.tol * (n as f64)
-    } else {
-        config.tol
-    };
-    let use_par = csc.nnz() >= PAR_SPMV_EDGE_THRESHOLD || n >= PAR_SPMV_EDGE_THRESHOLD;
-    let mut x_next = vec![0.0f64; n];
-
-    for iter in 0..config.max_iter {
-        if use_par {
-            x_next.par_iter_mut().enumerate().for_each(|(j, slot)| {
-                let mut val: f64 = csc
-                    .row_targets(j as NodeId)
-                    .iter()
-                    .zip(csc.row_weights(j as NodeId).iter())
-                    .map(|(&src, &w)| x[src as usize] * w)
-                    .sum();
-                if shift {
-                    val += x[j];
-                }
-                *slot = val;
-            });
-        } else {
-            for (j, slot) in x_next.iter_mut().enumerate() {
-                let mut val: f64 = csc
-                    .row_targets(j as NodeId)
-                    .iter()
-                    .zip(csc.row_weights(j as NodeId).iter())
-                    .map(|(&src, &w)| x[src as usize] * w)
-                    .sum();
-                if shift {
-                    val += x[j];
-                }
-                *slot = val;
-            }
-        }
-
-        let norm_sq: f64 = if use_par {
-            x_next.par_iter().map(|&v| v * v).sum()
-        } else {
-            x_next.iter().map(|&v| v * v).sum()
-        };
-        let norm = norm_sq.sqrt();
-        if norm == 0.0 {
-            x_next.fill(0.0);
-            return Ok(CentralityResult {
-                scores: x_next,
-                converged: true,
-                iterations: iter + 1,
-            });
-        }
-
-        let inv_norm = 1.0 / norm;
-        let err: f64 = if use_par {
-            x_next
-                .par_iter_mut()
-                .zip(x.par_iter())
-                .map(|(next_v, &prev_v)| {
-                    *next_v *= inv_norm;
-                    (*next_v - prev_v).abs()
-                })
-                .sum()
-        } else {
-            let mut acc = 0.0f64;
-            for (next_v, &prev_v) in x_next.iter_mut().zip(x.iter()) {
-                *next_v *= inv_norm;
-                acc += (*next_v - prev_v).abs();
-            }
-            acc
-        };
-
-        std::mem::swap(&mut x, &mut x_next);
-        if err < threshold {
-            return Ok(CentralityResult {
-                scores: x,
-                converged: true,
-                iterations: iter + 1,
-            });
-        }
-    }
-
-    Ok(CentralityResult {
-        scores: x,
-        converged: false,
-        iterations: config.max_iter,
+    eigenvector_power_iter(n, csc.nnz(), config, |j, x| {
+        csc.row_targets(j)
+            .iter()
+            .zip(csc.row_weights(j).iter())
+            .map(|(&src, &w)| x[src as usize] * w)
+            .sum()
     })
 }
 
@@ -716,102 +634,8 @@ pub fn sparse_eigenvector_centrality_unweighted(
     }
 
     let csc = graph.transpose();
-    let mut x = match config.initialization {
-        Some(init) => validate_and_l2_normalize(init, n, "initialization")?,
-        None => vec![1.0 / (n as f64).sqrt(); n],
-    };
-    if config.max_iter == 0 {
-        return Ok(CentralityResult {
-            scores: x,
-            converged: false,
-            iterations: 0,
-        });
-    }
-
-    let shift = config.shift;
-    let threshold = if config.tol_scaled_by_n {
-        config.tol * (n as f64)
-    } else {
-        config.tol
-    };
-    let use_par = csc.num_edges() >= PAR_SPMV_EDGE_THRESHOLD || n >= PAR_SPMV_EDGE_THRESHOLD;
-    let mut x_next = vec![0.0f64; n];
-
-    for iter in 0..config.max_iter {
-        if use_par {
-            x_next.par_iter_mut().enumerate().for_each(|(j, slot)| {
-                let mut val: f64 = csc
-                    .neighbors(j as NodeId)
-                    .iter()
-                    .map(|&src| x[src as usize])
-                    .sum();
-                if shift {
-                    val += x[j];
-                }
-                *slot = val;
-            });
-        } else {
-            for (j, slot) in x_next.iter_mut().enumerate() {
-                let mut val: f64 = csc
-                    .neighbors(j as NodeId)
-                    .iter()
-                    .map(|&src| x[src as usize])
-                    .sum();
-                if shift {
-                    val += x[j];
-                }
-                *slot = val;
-            }
-        }
-
-        let norm_sq: f64 = if use_par {
-            x_next.par_iter().map(|&v| v * v).sum()
-        } else {
-            x_next.iter().map(|&v| v * v).sum()
-        };
-        let norm = norm_sq.sqrt();
-        if norm == 0.0 {
-            x_next.fill(0.0);
-            return Ok(CentralityResult {
-                scores: x_next,
-                converged: true,
-                iterations: iter + 1,
-            });
-        }
-
-        let inv_norm = 1.0 / norm;
-        let err: f64 = if use_par {
-            x_next
-                .par_iter_mut()
-                .zip(x.par_iter())
-                .map(|(next_v, &prev_v)| {
-                    *next_v *= inv_norm;
-                    (*next_v - prev_v).abs()
-                })
-                .sum()
-        } else {
-            let mut acc = 0.0f64;
-            for (next_v, &prev_v) in x_next.iter_mut().zip(x.iter()) {
-                *next_v *= inv_norm;
-                acc += (*next_v - prev_v).abs();
-            }
-            acc
-        };
-
-        std::mem::swap(&mut x, &mut x_next);
-        if err < threshold {
-            return Ok(CentralityResult {
-                scores: x,
-                converged: true,
-                iterations: iter + 1,
-            });
-        }
-    }
-
-    Ok(CentralityResult {
-        scores: x,
-        converged: false,
-        iterations: config.max_iter,
+    eigenvector_power_iter(n, csc.num_edges(), config, |j, x| {
+        csc.neighbors(j).iter().map(|&src| x[src as usize]).sum()
     })
 }
 
@@ -968,27 +792,12 @@ fn weak_components_union_find<G: AdjacencyView>(graph: &G) -> ComponentsResult {
     }
 
     // Renumber deterministically in ascending order of minimum vertex ID.
-    const UNSET: u32 = u32::MAX;
-    let mut root_to_label = vec![UNSET; n];
-    let mut labels = vec![0u32; n];
-    let mut next_label = 0u32;
-
-    for (u, label_slot) in labels.iter_mut().enumerate() {
-        let root = find(&mut parent, u as u32) as usize;
-        let label = if root_to_label[root] == UNSET {
-            let id = next_label;
-            next_label += 1;
-            root_to_label[root] = id;
-            id
-        } else {
-            root_to_label[root]
-        };
-        *label_slot = label;
-    }
+    let mut labels: Vec<u32> = (0..n as u32).map(|u| find(&mut parent, u)).collect();
+    let num_components = renumber_deterministic(&mut labels);
 
     ComponentsResult {
         labels,
-        num_components: next_label as usize,
+        num_components,
     }
 }
 
@@ -1087,26 +896,11 @@ fn strong_components_tarjan_iterative<G: AdjacencyView>(graph: &G) -> Components
     }
 
     // Deterministically renumber SCCs by ascending minimum vertex ID.
-    const UNSET: u32 = u32::MAX;
-    let mut remap = vec![UNSET; raw_comp_count as usize];
-    let mut labels = vec![0u32; n];
-    let mut next_label = 0u32;
-    for u in 0..n {
-        let raw = raw_labels[u] as usize;
-        let label = if remap[raw] == UNSET {
-            let id = next_label;
-            next_label += 1;
-            remap[raw] = id;
-            id
-        } else {
-            remap[raw]
-        };
-        labels[u] = label;
-    }
+    let num_components = renumber_deterministic(&mut raw_labels);
 
     ComponentsResult {
-        labels,
-        num_components: next_label as usize,
+        labels: raw_labels,
+        num_components,
     }
 }
 

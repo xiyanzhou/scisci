@@ -3,8 +3,6 @@
 //! All filters operate directly on flat [`WeightedCsr`] matrices in $O(\text{nnz})$ time and
 //! $O(\text{nnz} + N)$ memory, without dense $N \times N$ arrays.
 
-use rayon::prelude::*;
-
 use crate::graph::csr::WeightedCsr;
 use crate::{NodeId, Result, ScisciError};
 
@@ -162,51 +160,7 @@ pub fn extract_multiscale_backbone(
         kept
     };
 
-    if graph.nnz() < PAR_FILTER_NNZ_THRESHOLD {
-        let mut offsets = Vec::with_capacity(num_rows + 1);
-        offsets.push(0u64);
-        let mut targets = Vec::new();
-        let mut weights = Vec::new();
-        for u in 0..num_rows {
-            let _ = filter_row(u, &mut targets, &mut weights);
-            offsets.push(targets.len() as u64);
-        }
-        return WeightedCsr::from_raw_parts(num_rows, num_cols, offsets, targets, weights);
-    }
-
-    let num_chunks = (rayon::current_num_threads() * 4).clamp(1, num_rows);
-    let rows_per_chunk = num_rows.div_ceil(num_chunks);
-    let chunks: Vec<(Vec<u64>, Vec<NodeId>, Vec<f64>)> = (0..num_chunks)
-        .into_par_iter()
-        .map(|chunk_idx| {
-            let start = chunk_idx * rows_per_chunk;
-            let end = ((chunk_idx + 1) * rows_per_chunk).min(num_rows);
-            let mut row_lens = Vec::with_capacity(end.saturating_sub(start));
-            let mut t = Vec::new();
-            let mut w = Vec::new();
-            for u in start..end {
-                row_lens.push(filter_row(u, &mut t, &mut w));
-            }
-            (row_lens, t, w)
-        })
-        .collect();
-
-    let total_nnz: usize = chunks.iter().map(|c| c.1.len()).sum();
-    let mut offsets = Vec::with_capacity(num_rows + 1);
-    offsets.push(0u64);
-    let mut targets = Vec::with_capacity(total_nnz);
-    let mut weights = Vec::with_capacity(total_nnz);
-    let mut acc = 0u64;
-    for (lens, t, w) in chunks {
-        for len in lens {
-            acc += len;
-            offsets.push(acc);
-        }
-        targets.extend_from_slice(&t);
-        weights.extend_from_slice(&w);
-    }
-
-    WeightedCsr::from_raw_parts(num_rows, num_cols, offsets, targets, weights)
+    graph.par_map_rows(PAR_FILTER_NNZ_THRESHOLD, false, filter_row)
 }
 
 /// Applies Schubert & Glanzel (2006, *Scientometrics* 69:409) sparse matrix normalization.
@@ -252,52 +206,8 @@ pub fn schubert_glanzel_normalization(graph: &WeightedCsr) -> WeightedCsr {
         kept
     };
 
-    if graph.nnz() < PAR_FILTER_NNZ_THRESHOLD {
-        let mut offsets = Vec::with_capacity(num_rows + 1);
-        offsets.push(0u64);
-        let mut targets = Vec::with_capacity(graph.nnz());
-        let mut weights = Vec::with_capacity(graph.nnz());
-        for u in 0..num_rows {
-            let _ = scale_row(u, &mut targets, &mut weights);
-            offsets.push(targets.len() as u64);
-        }
-        return WeightedCsr::from_raw_parts(num_rows, num_cols, offsets, targets, weights)
-            .expect("Schubert-Glanzel CSR invariants must hold");
-    }
-
-    let num_chunks = (rayon::current_num_threads() * 4).clamp(1, num_rows);
-    let rows_per_chunk = num_rows.div_ceil(num_chunks);
-    let chunks: Vec<(Vec<u64>, Vec<NodeId>, Vec<f64>)> = (0..num_chunks)
-        .into_par_iter()
-        .map(|chunk_idx| {
-            let start = chunk_idx * rows_per_chunk;
-            let end = ((chunk_idx + 1) * rows_per_chunk).min(num_rows);
-            let mut row_lens = Vec::with_capacity(end.saturating_sub(start));
-            let mut t = Vec::new();
-            let mut w = Vec::new();
-            for u in start..end {
-                row_lens.push(scale_row(u, &mut t, &mut w));
-            }
-            (row_lens, t, w)
-        })
-        .collect();
-
-    let total_nnz: usize = chunks.iter().map(|c| c.1.len()).sum();
-    let mut offsets = Vec::with_capacity(num_rows + 1);
-    offsets.push(0u64);
-    let mut targets = Vec::with_capacity(total_nnz);
-    let mut weights = Vec::with_capacity(total_nnz);
-    let mut acc = 0u64;
-    for (lens, t, w) in chunks {
-        for len in lens {
-            acc += len;
-            offsets.push(acc);
-        }
-        targets.extend_from_slice(&t);
-        weights.extend_from_slice(&w);
-    }
-
-    WeightedCsr::from_raw_parts(num_rows, num_cols, offsets, targets, weights)
+    graph
+        .par_map_rows(PAR_FILTER_NNZ_THRESHOLD, true, scale_row)
         .expect("Schubert-Glanzel CSR invariants must hold")
 }
 
