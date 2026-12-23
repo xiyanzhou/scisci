@@ -107,7 +107,7 @@ class _NoveltyNamespace(types.ModuleType):
 
 novelty = _NoveltyNamespace(_novelty_mod)
 
-__version__ = "1.0.1"
+__version__ = "1.1.0"
 
 __all__ = [
     "CareerTopicsResult",
