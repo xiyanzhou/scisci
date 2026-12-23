@@ -1,9 +1,11 @@
 //! PyO3 ABI3 + Arrow C Data Interface extension module (`scisci._core`).
 
+#![deny(unsafe_code)]
+
 pub mod arrow_bridge;
 pub mod bindings;
 
-use arrow::datatypes::DataType;
+use arrow_schema::DataType;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3_arrow::input::{AnyArray, AnyRecordBatch};

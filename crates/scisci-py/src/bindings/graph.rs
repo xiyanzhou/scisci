@@ -28,57 +28,64 @@ use scisci_core::graph::{
 use scisci_core::NodeId;
 
 use crate::arrow_bridge::{
-    build_py_table, extract_array, extract_f64_vec, extract_i16_nullable_as_missing,
-    f64_vec_nan_to_null_array, f64_vec_to_array, i16_vec_to_array, to_py_err, u32_vec_to_array,
-    u64_vec_to_array, IdColumnInterner,
+    build_py_table, extract_array, extract_f64_vec, f64_vec_nan_to_null_array, f64_vec_to_array,
+    i16_vec_to_array, to_py_err, u32_vec_to_array, u64_vec_to_array, IdColumnInterner,
+};
+use crate::bindings::common::{
+    check_same_len, convergence_meta, extract_dense_years, extract_optional_weights,
+    extract_required_weights, intern_optional_ids, parse_enum,
 };
 
-fn parse_focus_constraint(s: &str) -> PyResult<FocusConstraint> {
-    match s {
-        "full" => Ok(FocusConstraint::Full),
-        "subset" => Ok(FocusConstraint::Subset),
-        "bridge" => Ok(FocusConstraint::Bridge),
-        "ego" => Ok(FocusConstraint::Ego),
-        "bridge_subset" => Ok(FocusConstraint::BridgeSubset),
-        other => Err(PyValueError::new_err(format!(
-            "invalid focus_constraint '{other}'; expected 'full', 'subset', 'bridge', 'ego', or 'bridge_subset'"
-        ))),
+parse_enum!(
+    parse_focus_constraint,
+    FocusConstraint,
+    "focus_constraint",
+    "'full', 'subset', 'bridge', 'ego', or 'bridge_subset'",
+    {
+        "full" => FocusConstraint::Full,
+        "subset" => FocusConstraint::Subset,
+        "bridge" => FocusConstraint::Bridge,
+        "ego" => FocusConstraint::Ego,
+        "bridge_subset" => FocusConstraint::BridgeSubset,
     }
-}
+);
 
-fn parse_projection_weighting(s: &str) -> PyResult<ProjectionWeighting> {
-    match s {
-        "count" => Ok(ProjectionWeighting::Count),
-        "newman" | "newman_fractional" => Ok(ProjectionWeighting::NewmanFractional),
-        "inverse_degree" => Ok(ProjectionWeighting::InverseDegree),
-        other => Err(PyValueError::new_err(format!(
-            "invalid weighting '{other}'; expected 'count', 'newman', 'newman_fractional', or 'inverse_degree'"
-        ))),
+parse_enum!(
+    parse_projection_weighting,
+    ProjectionWeighting,
+    "weighting",
+    "'count', 'newman', 'newman_fractional', or 'inverse_degree'",
+    {
+        "count" => ProjectionWeighting::Count,
+        "newman" | "newman_fractional" => ProjectionWeighting::NewmanFractional,
+        "inverse_degree" => ProjectionWeighting::InverseDegree,
     }
-}
+);
 
-fn parse_citation_focus_constraint(s: &str) -> PyResult<CitationFocusConstraint> {
-    match s {
-        "full" => Ok(CitationFocusConstraint::Full),
-        "induced" => Ok(CitationFocusConstraint::Induced),
-        "citing" => Ok(CitationFocusConstraint::Citing),
-        "cited" => Ok(CitationFocusConstraint::Cited),
-        "ego" => Ok(CitationFocusConstraint::Ego),
-        other => Err(PyValueError::new_err(format!(
-            "invalid focus_constraint '{other}'; expected 'full', 'induced', 'citing', 'cited', or 'ego'"
-        ))),
+parse_enum!(
+    parse_citation_focus_constraint,
+    CitationFocusConstraint,
+    "focus_constraint",
+    "'full', 'induced', 'citing', 'cited', or 'ego'",
+    {
+        "full" => CitationFocusConstraint::Full,
+        "induced" => CitationFocusConstraint::Induced,
+        "citing" => CitationFocusConstraint::Citing,
+        "cited" => CitationFocusConstraint::Cited,
+        "ego" => CitationFocusConstraint::Ego,
     }
-}
+);
 
-fn parse_connection_mode(s: &str) -> PyResult<ConnectionMode> {
-    match s {
-        "weak" => Ok(ConnectionMode::Weak),
-        "strong" => Ok(ConnectionMode::Strong),
-        other => Err(PyValueError::new_err(format!(
-            "invalid connection mode '{other}'; expected 'weak' or 'strong'"
-        ))),
+parse_enum!(
+    parse_connection_mode,
+    ConnectionMode,
+    "connection mode",
+    "'weak' or 'strong'",
+    {
+        "weak" => ConnectionMode::Weak,
+        "strong" => ConnectionMode::Strong,
     }
-}
+);
 
 fn extract_triplets_filtered(
     graph: &WeightedCsr,
@@ -116,22 +123,10 @@ fn intern_edge_pair(
     node_ids: Option<AnyArray>,
 ) -> PyResult<InternedEdgePair> {
     let mut interner = IdColumnInterner::new();
-    let explicit_nodes = match node_ids {
-        Some(n_arr) => {
-            let arr = extract_array(n_arr)?;
-            Some(interner.intern_array(arr.as_ref(), "node_ids")?)
-        }
-        None => None,
-    };
+    let explicit_nodes = intern_optional_ids(node_ids, &mut interner, "node_ids")?;
     let src_arr = extract_array(sources)?;
     let dst_arr = extract_array(targets)?;
-    if src_arr.len() != dst_arr.len() {
-        return Err(PyValueError::new_err(format!(
-            "sources length ({}) does not match targets length ({})",
-            src_arr.len(),
-            dst_arr.len()
-        )));
-    }
+    check_same_len("sources", src_arr.len(), "targets", dst_arr.len())?;
     let src_nodes = interner.intern_array(src_arr.as_ref(), "sources")?;
     let dst_nodes = interner.intern_array(dst_arr.as_ref(), "targets")?;
     Ok(InternedEdgePair {
@@ -170,6 +165,69 @@ fn align_optional_node_vector(
         dense[node as usize] = v;
     }
     Ok(Some(dense))
+}
+
+fn run_weighted_edge_filter<F>(
+    py: Python<'_>,
+    sources: AnyArray,
+    targets: AnyArray,
+    weights: AnyArray,
+    filter_fn: F,
+) -> PyResult<PyTable>
+where
+    F: FnOnce(&WeightedCsr) -> scisci_core::Result<WeightedCsr> + Send,
+{
+    let InternedEdgePair {
+        interner,
+        src_nodes,
+        dst_nodes,
+        ..
+    } = intern_edge_pair(sources, targets, None)?;
+    let w_vals = extract_required_weights(weights, src_nodes.len())?;
+    let n = interner.len();
+
+    let (out_src, out_dst, out_w) = py
+        .detach(|| -> scisci_core::Result<_> {
+            let g = WeightedCsr::from_edges(n, &src_nodes, &dst_nodes, &w_vals, false)?;
+            let out = filter_fn(&g)?;
+            Ok(out.to_triplets())
+        })
+        .map_err(to_py_err)?;
+
+    let src_arr = interner.materialize(&out_src)?;
+    let dst_arr = interner.materialize(&out_dst)?;
+    build_py_table(vec![
+        ("source", src_arr, false),
+        ("target", dst_arr, false),
+        ("weight", f64_vec_to_array(out_w), false),
+    ])
+}
+
+fn run_graph_kernel<T, FW, FU>(
+    py: Python<'_>,
+    n: usize,
+    src_nodes: &[NodeId],
+    dst_nodes: &[NodeId],
+    weights: Option<&[f64]>,
+    weighted_fn: FW,
+    unweighted_fn: FU,
+) -> PyResult<T>
+where
+    T: Send,
+    FW: FnOnce(&WeightedCsr) -> scisci_core::Result<T> + Send,
+    FU: FnOnce(&CsrGraph) -> scisci_core::Result<T> + Send,
+{
+    py.detach(|| match weights {
+        Some(w) => {
+            let g = WeightedCsr::from_edges(n, src_nodes, dst_nodes, w, false)?;
+            weighted_fn(&g)
+        }
+        None => {
+            let g = CsrGraph::from_edges(n, src_nodes, dst_nodes, false)?;
+            unweighted_fn(&g)
+        }
+    })
+    .map_err(to_py_err)
 }
 
 /// Project a bipartite graph (`coauthorship`, `cocitation`, `cociting`, or generic `rows`/`cols`)
@@ -233,101 +291,43 @@ pub fn project_bipartite(
 
     let row_arr = extract_array(row_ids)?;
     let col_arr = extract_array(col_ids)?;
-    if row_arr.len() != col_arr.len() {
-        return Err(PyValueError::new_err(format!(
-            "row_ids length ({}) does not match col_ids length ({})",
-            row_arr.len(),
-            col_arr.len()
-        )));
-    }
-    let weight_vec = match weights {
-        Some(w) => {
-            let w_arr = extract_array(w)?;
-            let vals = extract_f64_vec(w_arr.as_ref(), "weights")?;
-            if vals.len() != row_arr.len() {
-                return Err(PyValueError::new_err(format!(
-                    "weights length ({}) does not match edge count ({})",
-                    vals.len(),
-                    row_arr.len()
-                )));
-            }
-            Some(vals)
-        }
-        None => None,
-    };
+    check_same_len("row_ids", row_arr.len(), "col_ids", col_arr.len())?;
+    let weight_vec = extract_optional_weights(weights, row_arr.len())?;
 
     let mut row_interner = IdColumnInterner::new();
     let mut col_interner = IdColumnInterner::new();
     let row_nodes = row_interner.intern_array(row_arr.as_ref(), "row_ids")?;
     let col_nodes = col_interner.intern_array(col_arr.as_ref(), "col_ids")?;
 
-    let focus_nodes = match focus_ids {
-        Some(f_arr) => {
-            let arr = extract_array(f_arr)?;
-            let focus_is_col = project_row_side == (constraint == FocusConstraint::BridgeSubset);
-            let target_interner = if focus_is_col {
-                &mut col_interner
-            } else {
-                &mut row_interner
-            };
-            Some(target_interner.intern_array(arr.as_ref(), "focus_ids")?)
-        }
-        None => None,
-    };
+    let focus_is_col = project_row_side == (constraint == FocusConstraint::BridgeSubset);
+    let focus_nodes = intern_optional_ids(
+        focus_ids,
+        if focus_is_col {
+            &mut col_interner
+        } else {
+            &mut row_interner
+        },
+        "focus_ids",
+    )?;
 
-    let dense_years: Option<Vec<i16>> = match (year_ids, years) {
-        (Some(_), None) => {
-            return Err(PyValueError::new_err("year_ids provided without years"));
-        }
-        (None, None) => None,
-        (Some(y_ids), Some(y_vals_any)) => {
-            let y_ids_arr = extract_array(y_ids)?;
-            let y_vals_arr = extract_array(y_vals_any)?;
-            let y_vals = extract_i16_nullable_as_missing(y_vals_arr.as_ref(), "years")?;
-            if y_ids_arr.len() != y_vals.len() {
-                return Err(PyValueError::new_err(format!(
-                    "year_ids length ({}) does not match years length ({})",
-                    y_ids_arr.len(),
-                    y_vals.len()
-                )));
-            }
-            let target_interner = if use_col_years {
-                &mut col_interner
-            } else {
-                &mut row_interner
-            };
-            let y_nodes = target_interner.intern_array(y_ids_arr.as_ref(), "year_ids")?;
-            let mut dense = vec![MISSING_YEAR; target_interner.len()];
-            for (&node, &yr) in y_nodes.iter().zip(y_vals.iter()) {
-                if yr != MISSING_YEAR {
-                    dense[node as usize] = yr;
-                }
-            }
-            Some(dense)
-        }
-        (None, Some(y_vals_any)) => {
-            let y_vals_arr = extract_array(y_vals_any)?;
-            let y_vals = extract_i16_nullable_as_missing(y_vals_arr.as_ref(), "years")?;
-            if y_vals.len() != row_nodes.len() {
-                return Err(PyValueError::new_err(format!(
-                    "years length ({}) does not match edge count ({}); pass year_ids for node-level years",
-                    y_vals.len(),
-                    row_nodes.len()
-                )));
-            }
-            let (target_len, edge_nodes) = if use_col_years {
-                (col_interner.len(), &col_nodes)
-            } else {
-                (row_interner.len(), &row_nodes)
-            };
-            let mut dense = vec![MISSING_YEAR; target_len];
-            for (&node, &yr) in edge_nodes.iter().zip(y_vals.iter()) {
-                if yr != MISSING_YEAR {
-                    dense[node as usize] = yr;
-                }
-            }
-            Some(dense)
-        }
+    let dense_years = if use_col_years {
+        extract_dense_years(
+            year_ids,
+            years,
+            Some(&col_nodes),
+            &mut col_interner,
+            "year_ids",
+            "years",
+        )?
+    } else {
+        extract_dense_years(
+            year_ids,
+            years,
+            Some(&row_nodes),
+            &mut row_interner,
+            "year_ids",
+            "years",
+        )?
     };
 
     let n_rows = row_interner.len();
@@ -455,25 +455,17 @@ pub fn citation_subgraph(
     let constraint = parse_citation_focus_constraint(focus_constraint)?;
     let citing_arr = extract_array(citing_paper_ids)?;
     let cited_arr = extract_array(cited_paper_ids)?;
-    if citing_arr.len() != cited_arr.len() {
-        return Err(PyValueError::new_err(format!(
-            "citing_paper_ids length ({}) does not match cited_paper_ids length ({})",
-            citing_arr.len(),
-            cited_arr.len()
-        )));
-    }
+    check_same_len(
+        "citing_paper_ids",
+        citing_arr.len(),
+        "cited_paper_ids",
+        cited_arr.len(),
+    )?;
 
     let mut paper_interner = IdColumnInterner::new();
     let citing_nodes = paper_interner.intern_array(citing_arr.as_ref(), "citing_paper_ids")?;
     let cited_nodes = paper_interner.intern_array(cited_arr.as_ref(), "cited_paper_ids")?;
-
-    let focus_nodes = match focus_paper_ids {
-        Some(f) => {
-            let arr = extract_array(f)?;
-            Some(paper_interner.intern_array(arr.as_ref(), "focus_paper_ids")?)
-        }
-        None => None,
-    };
+    let focus_nodes = intern_optional_ids(focus_paper_ids, &mut paper_interner, "focus_paper_ids")?;
 
     let pa_data: Option<(Vec<NodeId>, Vec<NodeId>, usize)> = if remove_author_self_citations {
         let (Some(pa_p), Some(pa_a)) = (pa_paper_ids, pa_author_ids) else {
@@ -483,13 +475,12 @@ pub fn citation_subgraph(
         };
         let pa_p_arr = extract_array(pa_p)?;
         let pa_a_arr = extract_array(pa_a)?;
-        if pa_p_arr.len() != pa_a_arr.len() {
-            return Err(PyValueError::new_err(format!(
-                "pa_paper_ids length ({}) does not match pa_author_ids length ({})",
-                pa_p_arr.len(),
-                pa_a_arr.len()
-            )));
-        }
+        check_same_len(
+            "pa_paper_ids",
+            pa_p_arr.len(),
+            "pa_author_ids",
+            pa_a_arr.len(),
+        )?;
         let pa_p_nodes = paper_interner.intern_array(pa_p_arr.as_ref(), "pa_paper_ids")?;
         let mut author_interner = IdColumnInterner::new();
         let pa_a_nodes = author_interner.intern_array(pa_a_arr.as_ref(), "pa_author_ids")?;
@@ -498,53 +489,14 @@ pub fn citation_subgraph(
         None
     };
 
-    let dense_years: Option<Vec<i16>> = match (paper_ids, pub_years) {
-        (Some(_), None) => {
-            return Err(PyValueError::new_err(
-                "paper_ids provided without pub_years",
-            ));
-        }
-        (None, None) => None,
-        (Some(p_ids), Some(p_yrs)) => {
-            let p_ids_arr = extract_array(p_ids)?;
-            let p_yrs_arr = extract_array(p_yrs)?;
-            let y_vals = extract_i16_nullable_as_missing(p_yrs_arr.as_ref(), "pub_years")?;
-            if p_ids_arr.len() != y_vals.len() {
-                return Err(PyValueError::new_err(format!(
-                    "paper_ids length ({}) does not match pub_years length ({})",
-                    p_ids_arr.len(),
-                    y_vals.len()
-                )));
-            }
-            let p_nodes = paper_interner.intern_array(p_ids_arr.as_ref(), "paper_ids")?;
-            let mut dense = vec![MISSING_YEAR; paper_interner.len()];
-            for (&node, &yr) in p_nodes.iter().zip(y_vals.iter()) {
-                if yr != MISSING_YEAR {
-                    dense[node as usize] = yr;
-                }
-            }
-            Some(dense)
-        }
-        (None, Some(p_yrs)) => {
-            let p_yrs_arr = extract_array(p_yrs)?;
-            let y_vals = extract_i16_nullable_as_missing(p_yrs_arr.as_ref(), "pub_years")?;
-            if y_vals.len() != citing_nodes.len() {
-                return Err(PyValueError::new_err(format!(
-                    "pub_years length ({}) does not match edge count ({}); pass paper_ids for paper-level years",
-                    y_vals.len(),
-                    citing_nodes.len()
-                )));
-            }
-            let mut dense = vec![MISSING_YEAR; paper_interner.len()];
-            for (&u, &yr) in citing_nodes.iter().zip(y_vals.iter()) {
-                if yr != MISSING_YEAR {
-                    dense[u as usize] = yr;
-                }
-            }
-            Some(dense)
-        }
-    };
-
+    let dense_years = extract_dense_years(
+        paper_ids,
+        pub_years,
+        Some(&citing_nodes),
+        &mut paper_interner,
+        "paper_ids",
+        "pub_years",
+    )?;
     let n_papers = paper_interner.len();
 
     if let Some(mut paper_years) = dense_years {
@@ -635,43 +587,14 @@ pub fn extract_multiscale_backbone(
     undirected: bool,
     keep_degree1: bool,
 ) -> PyResult<PyTable> {
-    let InternedEdgePair {
-        interner,
-        src_nodes,
-        dst_nodes,
-        ..
-    } = intern_edge_pair(sources, targets, None)?;
-    let w_arr = extract_array(weights)?;
-    let w_vals = extract_f64_vec(w_arr.as_ref(), "weights")?;
-    if w_vals.len() != src_nodes.len() {
-        return Err(PyValueError::new_err(format!(
-            "weights length ({}) does not match edge count ({})",
-            w_vals.len(),
-            src_nodes.len()
-        )));
-    }
-    let n = interner.len();
     let cfg = BackboneConfig {
         alpha,
         undirected,
         keep_degree1,
     };
-
-    let (out_src, out_dst, out_w) = py
-        .detach(|| -> scisci_core::Result<_> {
-            let g = WeightedCsr::from_edges(n, &src_nodes, &dst_nodes, &w_vals, false)?;
-            let bb = core_extract_multiscale_backbone(&g, &cfg)?;
-            Ok(bb.to_triplets())
-        })
-        .map_err(to_py_err)?;
-
-    let src_arr = interner.materialize(&out_src)?;
-    let dst_arr = interner.materialize(&out_dst)?;
-    build_py_table(vec![
-        ("source", src_arr, false),
-        ("target", dst_arr, false),
-        ("weight", f64_vec_to_array(out_w), false),
-    ])
+    run_weighted_edge_filter(py, sources, targets, weights, |g| {
+        core_extract_multiscale_backbone(g, &cfg)
+    })
 }
 
 /// Apply Schubert & Glanzel (2006) sparse matrix normalization to a weighted network.
@@ -683,38 +606,9 @@ pub fn schubert_glanzel_normalization(
     targets: AnyArray,
     weights: AnyArray,
 ) -> PyResult<PyTable> {
-    let InternedEdgePair {
-        interner,
-        src_nodes,
-        dst_nodes,
-        ..
-    } = intern_edge_pair(sources, targets, None)?;
-    let w_arr = extract_array(weights)?;
-    let w_vals = extract_f64_vec(w_arr.as_ref(), "weights")?;
-    if w_vals.len() != src_nodes.len() {
-        return Err(PyValueError::new_err(format!(
-            "weights length ({}) does not match edge count ({})",
-            w_vals.len(),
-            src_nodes.len()
-        )));
-    }
-    let n = interner.len();
-
-    let (out_src, out_dst, out_w) = py
-        .detach(|| -> scisci_core::Result<_> {
-            let g = WeightedCsr::from_edges(n, &src_nodes, &dst_nodes, &w_vals, false)?;
-            let norm = core_schubert_glanzel_normalization(&g);
-            Ok(norm.to_triplets())
-        })
-        .map_err(to_py_err)?;
-
-    let src_arr = interner.materialize(&out_src)?;
-    let dst_arr = interner.materialize(&out_dst)?;
-    build_py_table(vec![
-        ("source", src_arr, false),
-        ("target", dst_arr, false),
-        ("weight", f64_vec_to_array(out_w), false),
-    ])
+    run_weighted_edge_filter(py, sources, targets, weights, |g| {
+        Ok(core_schubert_glanzel_normalization(g))
+    })
 }
 
 /// Filter a weighted network by edge weight threshold (`w > threshold` or `w >= threshold`).
@@ -728,38 +622,9 @@ pub fn threshold_network(
     threshold: f64,
     inclusive: bool,
 ) -> PyResult<PyTable> {
-    let InternedEdgePair {
-        interner,
-        src_nodes,
-        dst_nodes,
-        ..
-    } = intern_edge_pair(sources, targets, None)?;
-    let w_arr = extract_array(weights)?;
-    let w_vals = extract_f64_vec(w_arr.as_ref(), "weights")?;
-    if w_vals.len() != src_nodes.len() {
-        return Err(PyValueError::new_err(format!(
-            "weights length ({}) does not match edge count ({})",
-            w_vals.len(),
-            src_nodes.len()
-        )));
-    }
-    let n = interner.len();
-
-    let (out_src, out_dst, out_w) = py
-        .detach(|| -> scisci_core::Result<_> {
-            let g = WeightedCsr::from_edges(n, &src_nodes, &dst_nodes, &w_vals, false)?;
-            let filt = core_threshold_network(&g, threshold, inclusive);
-            Ok(filt.to_triplets())
-        })
-        .map_err(to_py_err)?;
-
-    let src_arr = interner.materialize(&out_src)?;
-    let dst_arr = interner.materialize(&out_dst)?;
-    build_py_table(vec![
-        ("source", src_arr, false),
-        ("target", dst_arr, false),
-        ("weight", f64_vec_to_array(out_w), false),
-    ])
+    run_weighted_edge_filter(py, sources, targets, weights, |g| {
+        Ok(core_threshold_network(g, threshold, inclusive))
+    })
 }
 
 /// Compute sparse PageRank over a directed unweighted or weighted graph.
@@ -801,21 +666,7 @@ pub fn sparse_pagerank(
         src_nodes,
         dst_nodes,
     } = intern_edge_pair(sources, targets, node_ids)?;
-    let w_vals = match weights {
-        Some(w) => {
-            let arr = extract_array(w)?;
-            let vals = extract_f64_vec(arr.as_ref(), "weights")?;
-            if vals.len() != src_nodes.len() {
-                return Err(PyValueError::new_err(format!(
-                    "weights length ({}) does not match edge count ({})",
-                    vals.len(),
-                    src_nodes.len()
-                )));
-            }
-            Some(vals)
-        }
-        None => None,
-    };
+    let w_vals = extract_optional_weights(weights, src_nodes.len())?;
     let n = interner.len();
     let pers = align_optional_node_vector(
         personalization,
@@ -831,39 +682,31 @@ pub fn sparse_pagerank(
     )?;
     let dang = align_optional_node_vector(dangling, explicit_nodes.as_deref(), n, "dangling")?;
 
-    let res = py
-        .detach(|| -> scisci_core::Result<_> {
-            let cfg = PageRankConfig {
-                alpha,
-                max_iter,
-                tol,
-                tol_scaled_by_n,
-                personalization: pers.as_deref(),
-                initialization: init.as_deref(),
-                dangling: dang.as_deref(),
-            };
-            match w_vals.as_deref() {
-                Some(w) => {
-                    let g = WeightedCsr::from_edges(n, &src_nodes, &dst_nodes, w, false)?;
-                    core_sparse_pagerank(&g, &cfg)
-                }
-                None => {
-                    let g = CsrGraph::from_edges(n, &src_nodes, &dst_nodes, false)?;
-                    sparse_pagerank_unweighted(&g, &cfg)
-                }
-            }
-        })
-        .map_err(to_py_err)?;
+    let cfg = PageRankConfig {
+        alpha,
+        max_iter,
+        tol,
+        tol_scaled_by_n,
+        personalization: pers.as_deref(),
+        initialization: init.as_deref(),
+        dangling: dang.as_deref(),
+    };
+    let res = run_graph_kernel(
+        py,
+        n,
+        &src_nodes,
+        &dst_nodes,
+        w_vals.as_deref(),
+        |g| core_sparse_pagerank(g, &cfg),
+        |g| sparse_pagerank_unweighted(g, &cfg),
+    )?;
 
     let nodes_arr = interner.materialize_all()?;
     let table = build_py_table(vec![
         ("node_id", nodes_arr, false),
         ("score", f64_vec_to_array(res.scores), false),
     ])?;
-    let meta = PyDict::new(py);
-    meta.set_item("converged", res.converged)?;
-    meta.set_item("iterations", res.iterations)?;
-    Ok((table, meta.unbind()))
+    Ok((table, convergence_meta(py, res.converged, res.iterations)?))
 }
 
 /// Compute sparse eigenvector centrality (defaulting to shifted `(A + I)` power iteration).
@@ -901,21 +744,7 @@ pub fn sparse_eigenvector_centrality(
         src_nodes,
         dst_nodes,
     } = intern_edge_pair(sources, targets, node_ids)?;
-    let w_vals = match weights {
-        Some(w) => {
-            let arr = extract_array(w)?;
-            let vals = extract_f64_vec(arr.as_ref(), "weights")?;
-            if vals.len() != src_nodes.len() {
-                return Err(PyValueError::new_err(format!(
-                    "weights length ({}) does not match edge count ({})",
-                    vals.len(),
-                    src_nodes.len()
-                )));
-            }
-            Some(vals)
-        }
-        None => None,
-    };
+    let w_vals = extract_optional_weights(weights, src_nodes.len())?;
     let n = interner.len();
     let init = align_optional_node_vector(
         initialization,
@@ -924,37 +753,29 @@ pub fn sparse_eigenvector_centrality(
         "initialization",
     )?;
 
-    let res = py
-        .detach(|| -> scisci_core::Result<_> {
-            let cfg = EigenvectorConfig {
-                max_iter,
-                tol,
-                tol_scaled_by_n,
-                shift,
-                initialization: init.as_deref(),
-            };
-            match w_vals.as_deref() {
-                Some(w) => {
-                    let g = WeightedCsr::from_edges(n, &src_nodes, &dst_nodes, w, false)?;
-                    core_sparse_eigenvector_centrality(&g, &cfg)
-                }
-                None => {
-                    let g = CsrGraph::from_edges(n, &src_nodes, &dst_nodes, false)?;
-                    sparse_eigenvector_centrality_unweighted(&g, &cfg)
-                }
-            }
-        })
-        .map_err(to_py_err)?;
+    let cfg = EigenvectorConfig {
+        max_iter,
+        tol,
+        tol_scaled_by_n,
+        shift,
+        initialization: init.as_deref(),
+    };
+    let res = run_graph_kernel(
+        py,
+        n,
+        &src_nodes,
+        &dst_nodes,
+        w_vals.as_deref(),
+        |g| core_sparse_eigenvector_centrality(g, &cfg),
+        |g| sparse_eigenvector_centrality_unweighted(g, &cfg),
+    )?;
 
     let nodes_arr = interner.materialize_all()?;
     let table = build_py_table(vec![
         ("node_id", nodes_arr, false),
         ("score", f64_vec_to_array(res.scores), false),
     ])?;
-    let meta = PyDict::new(py);
-    meta.set_item("converged", res.converged)?;
-    meta.set_item("iterations", res.iterations)?;
-    Ok((table, meta.unbind()))
+    Ok((table, convergence_meta(py, res.converged, res.iterations)?))
 }
 
 /// Compute weakly or strongly connected components of a graph.
@@ -977,37 +798,18 @@ pub fn connected_components(
         dst_nodes,
         ..
     } = intern_edge_pair(sources, targets, node_ids)?;
-    let w_vals = match weights {
-        Some(w) => {
-            let arr = extract_array(w)?;
-            let vals = extract_f64_vec(arr.as_ref(), "weights")?;
-            if vals.len() != src_nodes.len() {
-                return Err(PyValueError::new_err(format!(
-                    "weights length ({}) does not match edge count ({})",
-                    vals.len(),
-                    src_nodes.len()
-                )));
-            }
-            Some(vals)
-        }
-        None => None,
-    };
+    let w_vals = extract_optional_weights(weights, src_nodes.len())?;
     let n = interner.len();
 
-    let res = py
-        .detach(|| -> scisci_core::Result<_> {
-            match w_vals.as_deref() {
-                Some(w) => {
-                    let g = WeightedCsr::from_edges(n, &src_nodes, &dst_nodes, w, false)?;
-                    core_connected_components_weighted(&g, conn_mode)
-                }
-                None => {
-                    let g = CsrGraph::from_edges(n, &src_nodes, &dst_nodes, false)?;
-                    core_connected_components(&g, conn_mode)
-                }
-            }
-        })
-        .map_err(to_py_err)?;
+    let res = run_graph_kernel(
+        py,
+        n,
+        &src_nodes,
+        &dst_nodes,
+        w_vals.as_deref(),
+        |g| core_connected_components_weighted(g, conn_mode),
+        |g| core_connected_components(g, conn_mode),
+    )?;
 
     let nodes_arr = interner.materialize_all()?;
     let table = build_py_table(vec![
@@ -1038,37 +840,18 @@ pub fn largest_connected_component(
         dst_nodes,
         ..
     } = intern_edge_pair(sources, targets, node_ids)?;
-    let w_vals = match weights {
-        Some(w) => {
-            let arr = extract_array(w)?;
-            let vals = extract_f64_vec(arr.as_ref(), "weights")?;
-            if vals.len() != src_nodes.len() {
-                return Err(PyValueError::new_err(format!(
-                    "weights length ({}) does not match edge count ({})",
-                    vals.len(),
-                    src_nodes.len()
-                )));
-            }
-            Some(vals)
-        }
-        None => None,
-    };
+    let w_vals = extract_optional_weights(weights, src_nodes.len())?;
     let n = interner.len();
 
-    let lcc = py
-        .detach(|| -> scisci_core::Result<_> {
-            match w_vals.as_deref() {
-                Some(w) => {
-                    let g = WeightedCsr::from_edges(n, &src_nodes, &dst_nodes, w, false)?;
-                    core_largest_connected_component_weighted(&g, conn_mode)
-                }
-                None => {
-                    let g = CsrGraph::from_edges(n, &src_nodes, &dst_nodes, false)?;
-                    core_largest_connected_component(&g, conn_mode)
-                }
-            }
-        })
-        .map_err(to_py_err)?;
+    let lcc = run_graph_kernel(
+        py,
+        n,
+        &src_nodes,
+        &dst_nodes,
+        w_vals.as_deref(),
+        |g| core_largest_connected_component_weighted(g, conn_mode),
+        |g| core_largest_connected_component(g, conn_mode),
+    )?;
 
     interner.materialize_py_array("node_id", &lcc)
 }
@@ -1108,21 +891,7 @@ pub fn louvain_communities(
         dst_nodes,
         ..
     } = intern_edge_pair(sources, targets, node_ids)?;
-    let w_vals = match weights {
-        Some(w) => {
-            let arr = extract_array(w)?;
-            let vals = extract_f64_vec(arr.as_ref(), "weights")?;
-            if vals.len() != src_nodes.len() {
-                return Err(PyValueError::new_err(format!(
-                    "weights length ({}) does not match edge count ({})",
-                    vals.len(),
-                    src_nodes.len()
-                )));
-            }
-            Some(vals)
-        }
-        None => None,
-    };
+    let w_vals = extract_optional_weights(weights, src_nodes.len())?;
     let n = interner.len();
     let cfg = LouvainConfig {
         resolution,
@@ -1132,20 +901,15 @@ pub fn louvain_communities(
         seed,
     };
 
-    let res = py
-        .detach(|| -> scisci_core::Result<_> {
-            match w_vals.as_deref() {
-                Some(w) => {
-                    let g = WeightedCsr::from_edges(n, &src_nodes, &dst_nodes, w, false)?;
-                    louvain(&g, &cfg)
-                }
-                None => {
-                    let g = CsrGraph::from_edges(n, &src_nodes, &dst_nodes, false)?;
-                    louvain_unweighted(&g, &cfg)
-                }
-            }
-        })
-        .map_err(to_py_err)?;
+    let res = run_graph_kernel(
+        py,
+        n,
+        &src_nodes,
+        &dst_nodes,
+        w_vals.as_deref(),
+        |g| louvain(g, &cfg),
+        |g| louvain_unweighted(g, &cfg),
+    )?;
 
     let nodes_arr = interner.materialize_all()?;
     let table = build_py_table(vec![
@@ -1177,37 +941,18 @@ pub fn structural_holes(
         dst_nodes,
         ..
     } = intern_edge_pair(sources, targets, node_ids)?;
-    let w_vals = match weights {
-        Some(w) => {
-            let arr = extract_array(w)?;
-            let vals = extract_f64_vec(arr.as_ref(), "weights")?;
-            if vals.len() != src_nodes.len() {
-                return Err(PyValueError::new_err(format!(
-                    "weights length ({}) does not match edge count ({})",
-                    vals.len(),
-                    src_nodes.len()
-                )));
-            }
-            Some(vals)
-        }
-        None => None,
-    };
+    let w_vals = extract_optional_weights(weights, src_nodes.len())?;
     let n = interner.len();
 
-    let res = py
-        .detach(|| -> scisci_core::Result<_> {
-            match w_vals.as_deref() {
-                Some(w) => {
-                    let g = WeightedCsr::from_edges(n, &src_nodes, &dst_nodes, w, false)?;
-                    core_structural_holes(&g)
-                }
-                None => {
-                    let g = CsrGraph::from_edges(n, &src_nodes, &dst_nodes, false)?;
-                    structural_holes_unweighted(&g)
-                }
-            }
-        })
-        .map_err(to_py_err)?;
+    let res = run_graph_kernel(
+        py,
+        n,
+        &src_nodes,
+        &dst_nodes,
+        w_vals.as_deref(),
+        core_structural_holes,
+        structural_holes_unweighted,
+    )?;
 
     let nodes_arr = interner.materialize_all()?;
     build_py_table(vec![

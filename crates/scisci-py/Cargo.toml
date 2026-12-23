@@ -16,7 +16,10 @@ default = ["extension-module"]
 extension-module = ["pyo3/extension-module"]
 
 [dependencies]
-arrow.workspace = true
+arrow-array = "60.2"
+arrow-buffer = "60.2"
+arrow-schema = "60.2"
+arrow-select = "60.2"
 pyo3.workspace = true
 pyo3-arrow.workspace = true
 scisci-core.workspace = true

@@ -5,27 +5,32 @@
 //! `pyarrow.RecordBatch`, `pyarrow.Table`, or any object implementing the Arrow PyCapsule
 //! Interface (`__arrow_c_array__` / `__arrow_c_stream__`) without copying buffers.
 //!
-//! Outputs return [`PyArray`], [`PyRecordBatch`], or [`PyTable`], which expose the Arrow PyCapsule
-//! Interface directly to Polars (`pl.from_arrow(py_array)` for `Series`, `pl.DataFrame(py_table)`
-//! for `DataFrame`) and `pyarrow` (`pa.array(...)`, `pa.table(...)`) with zero buffer copies.
+//! Outputs return [`PyArray`] or [`PyTable`], which expose the Arrow PyCapsule Interface directly
+//! to Polars (`pl.from_arrow(py_array)` for `Series`, `pl.DataFrame(py_table)` for `DataFrame`)
+//! and `pyarrow` (`pa.array(...)`, `pa.table(...)`) with zero buffer copies.
 
+use std::str::FromStr;
 use std::sync::Arc;
 
-use arrow::array::{
-    Array, ArrayRef, BooleanArray, FixedSizeListArray, Float32Array, Float64Array, Int16Array,
-    Int32Array, Int64Array, LargeListArray, LargeStringArray, LargeStringBuilder, ListArray,
-    NullArray, PrimitiveArray, RecordBatch, StringArray, StringBuilder, StringViewArray,
-    StringViewBuilder, UInt16Array, UInt32Array, UInt64Array, UInt8Array,
+use arrow_array::builder::{LargeStringBuilder, StringBuilder, StringViewBuilder};
+use arrow_array::types::{
+    ArrowPrimitiveType, Float32Type, Float64Type, Int16Type, Int32Type, Int64Type, UInt16Type,
+    UInt32Type, UInt64Type, UInt8Type,
 };
-use arrow::buffer::{NullBuffer, ScalarBuffer};
-use arrow::compute::concat;
-use arrow::datatypes::{ArrowPrimitiveType, DataType, Field, Schema, SchemaRef};
+use arrow_array::{
+    new_empty_array, Array, ArrayRef, BooleanArray, FixedSizeListArray, Float64Array, Int16Array,
+    Int32Array, Int64Array, LargeListArray, LargeStringArray, ListArray, NullArray, PrimitiveArray,
+    RecordBatch, StringArray, StringViewArray, UInt32Array, UInt64Array,
+};
+use arrow_buffer::{NullBuffer, ScalarBuffer};
+use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
+use arrow_select::concat::concat;
 use pyo3::exceptions::{
     PyFileNotFoundError, PyIOError, PyOverflowError, PyRuntimeError, PyValueError,
 };
 use pyo3::prelude::*;
 use pyo3_arrow::input::{AnyArray, AnyRecordBatch};
-use pyo3_arrow::{PyArray, PyRecordBatch, PyTable};
+use pyo3_arrow::{PyArray, PyTable};
 use scisci_core::graph::MISSING_YEAR;
 use scisci_core::{ExternalId, IdInterner, NodeId, ScisciError};
 
@@ -45,12 +50,12 @@ pub fn to_py_err(err: ScisciError) -> PyErr {
     }
 }
 
-fn arrow_err_to_py(err: arrow::error::ArrowError) -> PyErr {
+fn arrow_err_to_py(err: ArrowError) -> PyErr {
     PyRuntimeError::new_err(format!("Arrow error: {err}"))
 }
 
 // ============================================================================
-// Raw Arrow Input Extraction & Zero-Copy Slice Borrowers
+// Raw Arrow Input Extraction
 // ============================================================================
 
 /// Extract all Arrow array chunks from any Python Arrow-compatible column (`polars.Series`,
@@ -73,10 +78,7 @@ pub fn extract_array_chunks(input: AnyArray) -> PyResult<(Arc<Field>, Vec<ArrayR
 pub fn extract_contiguous_array(input: AnyArray) -> PyResult<(Arc<Field>, ArrayRef)> {
     let (field, mut chunks) = extract_array_chunks(input)?;
     match chunks.len() {
-        0 => Ok((
-            Arc::clone(&field),
-            arrow::array::new_empty_array(field.data_type()),
-        )),
+        0 => Ok((Arc::clone(&field), new_empty_array(field.data_type()))),
         1 => Ok((field, chunks.pop().expect("single chunk present"))),
         _ => {
             let refs: Vec<&dyn Array> = chunks.iter().map(AsRef::as_ref).collect();
@@ -105,57 +107,14 @@ pub fn extract_record_batches(input: AnyRecordBatch) -> PyResult<(SchemaRef, Vec
     Ok((schema, batches))
 }
 
-fn downcast_non_null_slice<'a, T: ArrowPrimitiveType>(
+fn downcast_primitive<'a, T: ArrowPrimitiveType>(
     array: &'a dyn Array,
-    expected: &DataType,
-) -> PyResult<&'a [T::Native]> {
-    if array.data_type() != expected {
-        return Err(PyValueError::new_err(format!(
-            "expected Arrow type {expected:?}, got {:?}",
-            array.data_type()
-        )));
-    }
-    if array.null_count() > 0 {
-        return Err(PyValueError::new_err(format!(
-            "expected non-null {expected:?} column, found {} nulls",
-            array.null_count()
-        )));
-    }
-    let typed = array
+    type_name: &str,
+) -> PyResult<&'a PrimitiveArray<T>> {
+    array
         .as_any()
         .downcast_ref::<PrimitiveArray<T>>()
-        .ok_or_else(|| PyValueError::new_err(format!("failed to downcast {expected:?} array")))?;
-    Ok(typed.values().as_ref())
-}
-
-/// Borrow a zero-copy `&[u32]` slice from a non-null `UInt32` Arrow array.
-pub fn as_u32_slice(array: &dyn Array) -> PyResult<&[u32]> {
-    downcast_non_null_slice::<arrow::datatypes::UInt32Type>(array, &DataType::UInt32)
-}
-
-/// Borrow a zero-copy `&[u64]` slice from a non-null `UInt64` Arrow array.
-pub fn as_u64_slice(array: &dyn Array) -> PyResult<&[u64]> {
-    downcast_non_null_slice::<arrow::datatypes::UInt64Type>(array, &DataType::UInt64)
-}
-
-/// Borrow a zero-copy `&[i16]` slice from a non-null `Int16` Arrow array.
-pub fn as_i16_slice(array: &dyn Array) -> PyResult<&[i16]> {
-    downcast_non_null_slice::<arrow::datatypes::Int16Type>(array, &DataType::Int16)
-}
-
-/// Borrow a zero-copy `&[i32]` slice from a non-null `Int32` Arrow array.
-pub fn as_i32_slice(array: &dyn Array) -> PyResult<&[i32]> {
-    downcast_non_null_slice::<arrow::datatypes::Int32Type>(array, &DataType::Int32)
-}
-
-/// Borrow a zero-copy `&[i64]` slice from a non-null `Int64` Arrow array.
-pub fn as_i64_slice(array: &dyn Array) -> PyResult<&[i64]> {
-    downcast_non_null_slice::<arrow::datatypes::Int64Type>(array, &DataType::Int64)
-}
-
-/// Borrow a zero-copy `&[f64]` slice from a non-null `Float64` Arrow array.
-pub fn as_f64_slice(array: &dyn Array) -> PyResult<&[f64]> {
-    downcast_non_null_slice::<arrow::datatypes::Float64Type>(array, &DataType::Float64)
+        .ok_or_else(|| PyValueError::new_err(format!("failed to downcast {type_name} array")))
 }
 
 // ============================================================================
@@ -226,6 +185,139 @@ impl IdArrowType {
     }
 }
 
+/// Dispatch an Arrow ID array over the 7 supported `IdArrowType` variants into `on_str`,
+/// `on_signed`, or `on_unsigned` closures without repeating downcast boilerplate.
+enum IdVal<'a> {
+    Str(&'a str),
+    Signed(i64),
+    Unsigned(u64),
+}
+
+fn visit_id_array<F>(array: &dyn Array, id_type: IdArrowType, mut visit: F) -> PyResult<()>
+where
+    F: FnMut(IdVal<'_>) -> PyResult<()>,
+{
+    let len = array.len();
+    match id_type {
+        IdArrowType::Utf8View => {
+            let arr = array
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .ok_or_else(|| PyValueError::new_err("failed to downcast StringViewArray"))?;
+            for i in 0..len {
+                visit(IdVal::Str(arr.value(i)))?;
+            }
+        }
+        IdArrowType::Utf8 => {
+            let arr = array
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .ok_or_else(|| PyValueError::new_err("failed to downcast StringArray"))?;
+            for i in 0..len {
+                visit(IdVal::Str(arr.value(i)))?;
+            }
+        }
+        IdArrowType::LargeUtf8 => {
+            let arr = array
+                .as_any()
+                .downcast_ref::<LargeStringArray>()
+                .ok_or_else(|| PyValueError::new_err("failed to downcast LargeStringArray"))?;
+            for i in 0..len {
+                visit(IdVal::Str(arr.value(i)))?;
+            }
+        }
+        IdArrowType::Int32 => {
+            let arr = downcast_primitive::<Int32Type>(array, "Int32")?;
+            for &v in arr.values().as_ref() {
+                visit(IdVal::Signed(i64::from(v)))?;
+            }
+        }
+        IdArrowType::UInt32 => {
+            let arr = downcast_primitive::<UInt32Type>(array, "UInt32")?;
+            for &v in arr.values().as_ref() {
+                visit(IdVal::Unsigned(u64::from(v)))?;
+            }
+        }
+        IdArrowType::Int64 => {
+            let arr = downcast_primitive::<Int64Type>(array, "Int64")?;
+            for &v in arr.values().as_ref() {
+                visit(IdVal::Signed(v))?;
+            }
+        }
+        IdArrowType::UInt64 => {
+            let arr = downcast_primitive::<UInt64Type>(array, "UInt64")?;
+            for &v in arr.values().as_ref() {
+                visit(IdVal::Unsigned(v))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+macro_rules! materialize_string_builder {
+    ($builder:expr, $nodes:expr, $interner:expr) => {{
+        let mut builder = $builder;
+        let mut buf = String::new();
+        for &n in $nodes {
+            buf.clear();
+            if !$interner.write_resolved(n, &mut buf) {
+                return Err(PyRuntimeError::new_err(format!(
+                    "failed to resolve NodeId {n}"
+                )));
+            }
+            builder.append_value(&buf);
+        }
+        Ok(Arc::new(builder.finish()) as ArrayRef)
+    }};
+}
+
+fn materialize_signed_ints<T>(
+    interner: &IdInterner,
+    nodes: &[NodeId],
+    type_name: &str,
+) -> PyResult<Vec<T>>
+where
+    T: TryFrom<u64> + FromStr,
+{
+    let mut out = Vec::with_capacity(nodes.len());
+    for &n in nodes {
+        let v = match interner.resolve(n) {
+            Some(ExternalId::U64(u)) => T::try_from(u)
+                .map_err(|_| PyOverflowError::new_err(format!("ID {u} overflows {type_name}")))?,
+            Some(ExternalId::Str(s)) => s.parse::<T>().map_err(|_| {
+                PyRuntimeError::new_err(format!("cannot parse '{s}' as {type_name}"))
+            })?,
+            None => {
+                return Err(PyRuntimeError::new_err(format!(
+                    "failed to resolve NodeId {n} as {type_name}"
+                )));
+            }
+        };
+        out.push(v);
+    }
+    Ok(out)
+}
+
+fn materialize_unsigned_ints<T>(
+    interner: &IdInterner,
+    nodes: &[NodeId],
+    type_name: &str,
+) -> PyResult<Vec<T>>
+where
+    T: TryFrom<u64>,
+{
+    let mut out = Vec::with_capacity(nodes.len());
+    for &n in nodes {
+        let u = interner.resolve_u64(n).ok_or_else(|| {
+            PyRuntimeError::new_err(format!("failed to resolve NodeId {n} as {type_name}"))
+        })?;
+        let v = T::try_from(u)
+            .map_err(|_| PyOverflowError::new_err(format!("ID {u} overflows {type_name}")))?;
+        out.push(v);
+    }
+    Ok(out)
+}
+
 /// Transparent bidirectional Arrow ID interner wrapping [`scisci_core::IdInterner`].
 ///
 /// Supports `Utf8View` (Polars 2.2 default), `Utf8`, `LargeUtf8`, `Int32`, `UInt32`, `Int64`,
@@ -278,11 +370,7 @@ impl IdColumnInterner {
         self.arrow_type.unwrap_or(IdArrowType::Int64)
     }
 
-    fn latch_or_check_type(
-        &mut self,
-        array: &dyn Array,
-        col_name: &str,
-    ) -> PyResult<Option<IdArrowType>> {
+    fn check_id_column(&self, array: &dyn Array, col_name: &str) -> PyResult<Option<IdArrowType>> {
         if array.is_empty() && array.data_type() == &DataType::Null {
             return Ok(None);
         }
@@ -293,222 +381,60 @@ impl IdColumnInterner {
                     "incompatible ID column '{col_name}' type {incoming:?} for domain initialized with {existing:?}"
                 )));
             }
-        } else {
-            self.arrow_type = Some(incoming);
+        }
+        if array.null_count() > 0 {
+            return Err(PyValueError::new_err(format!(
+                "ID column '{col_name}' contains {} null values",
+                array.null_count()
+            )));
         }
         Ok(Some(incoming))
     }
 
     /// Intern every element of a non-null Arrow ID column into dense `NodeId` values.
     pub fn intern_array(&mut self, array: &dyn Array, col_name: &str) -> PyResult<Vec<NodeId>> {
-        let Some(id_type) = self.latch_or_check_type(array, col_name)? else {
+        let Some(id_type) = self.check_id_column(array, col_name)? else {
             return Ok(Vec::new());
         };
-        if array.null_count() > 0 {
-            return Err(PyValueError::new_err(format!(
-                "ID column '{col_name}' contains {} null values",
-                array.null_count()
-            )));
+        if self.arrow_type.is_none() {
+            self.arrow_type = Some(id_type);
         }
 
-        let len = array.len();
-        let mut out = Vec::with_capacity(len);
-        match id_type {
-            IdArrowType::Utf8View => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<StringViewArray>()
-                    .ok_or_else(|| PyValueError::new_err("failed to downcast StringViewArray"))?;
-                for i in 0..len {
-                    let id = self
-                        .interner
-                        .try_intern_str(arr.value(i))
-                        .map_err(to_py_err)?;
-                    out.push(id);
+        let mut out = Vec::with_capacity(array.len());
+        let interner = &mut self.interner;
+        visit_id_array(array, id_type, |val| {
+            let id = match val {
+                IdVal::Str(s) => interner.try_intern_str(s).map_err(to_py_err)?,
+                IdVal::Signed(v) if v >= 0 => {
+                    interner.try_intern_u64(v as u64).map_err(to_py_err)?
                 }
-            }
-            IdArrowType::Utf8 => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .ok_or_else(|| PyValueError::new_err("failed to downcast StringArray"))?;
-                for i in 0..len {
-                    let id = self
-                        .interner
-                        .try_intern_str(arr.value(i))
-                        .map_err(to_py_err)?;
-                    out.push(id);
-                }
-            }
-            IdArrowType::LargeUtf8 => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<LargeStringArray>()
-                    .ok_or_else(|| PyValueError::new_err("failed to downcast LargeStringArray"))?;
-                for i in 0..len {
-                    let id = self
-                        .interner
-                        .try_intern_str(arr.value(i))
-                        .map_err(to_py_err)?;
-                    out.push(id);
-                }
-            }
-            IdArrowType::Int32 => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<Int32Array>()
-                    .ok_or_else(|| PyValueError::new_err("failed to downcast Int32Array"))?;
-                for &v in arr.values().as_ref() {
-                    let id = if v >= 0 {
-                        self.interner.try_intern_u64(v as u64).map_err(to_py_err)?
-                    } else {
-                        self.interner
-                            .try_intern_str(&v.to_string())
-                            .map_err(to_py_err)?
-                    };
-                    out.push(id);
-                }
-            }
-            IdArrowType::UInt32 => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<UInt32Array>()
-                    .ok_or_else(|| PyValueError::new_err("failed to downcast UInt32Array"))?;
-                for &v in arr.values().as_ref() {
-                    let id = self
-                        .interner
-                        .try_intern_u64(u64::from(v))
-                        .map_err(to_py_err)?;
-                    out.push(id);
-                }
-            }
-            IdArrowType::Int64 => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<Int64Array>()
-                    .ok_or_else(|| PyValueError::new_err("failed to downcast Int64Array"))?;
-                for &v in arr.values().as_ref() {
-                    let id = if v >= 0 {
-                        self.interner.try_intern_u64(v as u64).map_err(to_py_err)?
-                    } else {
-                        self.interner
-                            .try_intern_str(&v.to_string())
-                            .map_err(to_py_err)?
-                    };
-                    out.push(id);
-                }
-            }
-            IdArrowType::UInt64 => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<UInt64Array>()
-                    .ok_or_else(|| PyValueError::new_err("failed to downcast UInt64Array"))?;
-                for &v in arr.values().as_ref() {
-                    let id = self.interner.try_intern_u64(v).map_err(to_py_err)?;
-                    out.push(id);
-                }
-            }
-        }
+                IdVal::Signed(v) => interner.try_intern_str(&v.to_string()).map_err(to_py_err)?,
+                IdVal::Unsigned(v) => interner.try_intern_u64(v).map_err(to_py_err)?,
+            };
+            out.push(id);
+            Ok(())
+        })?;
         Ok(out)
     }
 
     /// Look up every element of a non-null Arrow ID column without inserting unknown IDs.
     pub fn lookup_array(&self, array: &dyn Array, col_name: &str) -> PyResult<Vec<Option<NodeId>>> {
-        if array.is_empty() && array.data_type() == &DataType::Null {
+        let Some(id_type) = self.check_id_column(array, col_name)? else {
             return Ok(Vec::new());
-        }
-        let id_type = IdArrowType::from_arrow(array.data_type(), col_name)?;
-        if let Some(existing) = self.arrow_type {
-            if existing.family() != id_type.family() {
-                return Err(PyValueError::new_err(format!(
-                    "incompatible ID column '{col_name}' type {id_type:?} for domain initialized with {existing:?}"
-                )));
-            }
-        }
-        if array.null_count() > 0 {
-            return Err(PyValueError::new_err(format!(
-                "ID column '{col_name}' contains {} null values",
-                array.null_count()
-            )));
-        }
+        };
 
-        let len = array.len();
-        let mut out = Vec::with_capacity(len);
-        match id_type {
-            IdArrowType::Utf8View => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<StringViewArray>()
-                    .ok_or_else(|| PyValueError::new_err("failed to downcast StringViewArray"))?;
-                for i in 0..len {
-                    out.push(self.interner.get_str(arr.value(i)));
-                }
-            }
-            IdArrowType::Utf8 => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<StringArray>()
-                    .ok_or_else(|| PyValueError::new_err("failed to downcast StringArray"))?;
-                for i in 0..len {
-                    out.push(self.interner.get_str(arr.value(i)));
-                }
-            }
-            IdArrowType::LargeUtf8 => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<LargeStringArray>()
-                    .ok_or_else(|| PyValueError::new_err("failed to downcast LargeStringArray"))?;
-                for i in 0..len {
-                    out.push(self.interner.get_str(arr.value(i)));
-                }
-            }
-            IdArrowType::Int32 => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<Int32Array>()
-                    .ok_or_else(|| PyValueError::new_err("failed to downcast Int32Array"))?;
-                for &v in arr.values().as_ref() {
-                    let hit = if v >= 0 {
-                        self.interner.get_u64(v as u64)
-                    } else {
-                        self.interner.get_str(&v.to_string())
-                    };
-                    out.push(hit);
-                }
-            }
-            IdArrowType::UInt32 => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<UInt32Array>()
-                    .ok_or_else(|| PyValueError::new_err("failed to downcast UInt32Array"))?;
-                for &v in arr.values().as_ref() {
-                    out.push(self.interner.get_u64(u64::from(v)));
-                }
-            }
-            IdArrowType::Int64 => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<Int64Array>()
-                    .ok_or_else(|| PyValueError::new_err("failed to downcast Int64Array"))?;
-                for &v in arr.values().as_ref() {
-                    let hit = if v >= 0 {
-                        self.interner.get_u64(v as u64)
-                    } else {
-                        self.interner.get_str(&v.to_string())
-                    };
-                    out.push(hit);
-                }
-            }
-            IdArrowType::UInt64 => {
-                let arr = array
-                    .as_any()
-                    .downcast_ref::<UInt64Array>()
-                    .ok_or_else(|| PyValueError::new_err("failed to downcast UInt64Array"))?;
-                for &v in arr.values().as_ref() {
-                    out.push(self.interner.get_u64(v));
-                }
-            }
-        }
+        let mut out = Vec::with_capacity(array.len());
+        let interner = &self.interner;
+        visit_id_array(array, id_type, |val| {
+            let hit = match val {
+                IdVal::Str(s) => interner.get_str(s),
+                IdVal::Signed(v) if v >= 0 => interner.get_u64(v as u64),
+                IdVal::Signed(v) => interner.get_str(&v.to_string()),
+                IdVal::Unsigned(v) => interner.get_u64(v),
+            };
+            out.push(hit);
+            Ok(())
+        })?;
         Ok(out)
     }
 
@@ -519,109 +445,35 @@ impl IdColumnInterner {
         };
 
         match id_type {
-            IdArrowType::Utf8View => {
-                let mut builder = StringViewBuilder::with_capacity(nodes.len());
-                let mut buf = String::new();
-                for &n in nodes {
-                    buf.clear();
-                    if !self.interner.write_resolved(n, &mut buf) {
-                        return Err(PyRuntimeError::new_err(format!(
-                            "failed to resolve NodeId {n}"
-                        )));
-                    }
-                    builder.append_value(&buf);
-                }
-                Ok(Arc::new(builder.finish()))
-            }
-            IdArrowType::Utf8 => {
-                let mut builder = StringBuilder::with_capacity(nodes.len(), nodes.len() * 8);
-                let mut buf = String::new();
-                for &n in nodes {
-                    buf.clear();
-                    if !self.interner.write_resolved(n, &mut buf) {
-                        return Err(PyRuntimeError::new_err(format!(
-                            "failed to resolve NodeId {n}"
-                        )));
-                    }
-                    builder.append_value(&buf);
-                }
-                Ok(Arc::new(builder.finish()))
-            }
-            IdArrowType::LargeUtf8 => {
-                let mut builder = LargeStringBuilder::with_capacity(nodes.len(), nodes.len() * 8);
-                let mut buf = String::new();
-                for &n in nodes {
-                    buf.clear();
-                    if !self.interner.write_resolved(n, &mut buf) {
-                        return Err(PyRuntimeError::new_err(format!(
-                            "failed to resolve NodeId {n}"
-                        )));
-                    }
-                    builder.append_value(&buf);
-                }
-                Ok(Arc::new(builder.finish()))
-            }
+            IdArrowType::Utf8View => materialize_string_builder!(
+                StringViewBuilder::with_capacity(nodes.len()),
+                nodes,
+                &self.interner
+            ),
+            IdArrowType::Utf8 => materialize_string_builder!(
+                StringBuilder::with_capacity(nodes.len(), nodes.len() * 8),
+                nodes,
+                &self.interner
+            ),
+            IdArrowType::LargeUtf8 => materialize_string_builder!(
+                LargeStringBuilder::with_capacity(nodes.len(), nodes.len() * 8),
+                nodes,
+                &self.interner
+            ),
             IdArrowType::Int32 => {
-                let mut out = Vec::with_capacity(nodes.len());
-                for &n in nodes {
-                    let v = match self.interner.resolve(n) {
-                        Some(ExternalId::U64(u)) => i32::try_from(u).map_err(|_| {
-                            PyOverflowError::new_err(format!("ID {u} overflows Int32"))
-                        })?,
-                        Some(ExternalId::Str(s)) => s.parse::<i32>().map_err(|_| {
-                            PyRuntimeError::new_err(format!("cannot parse '{s}' as Int32"))
-                        })?,
-                        _ => {
-                            return Err(PyRuntimeError::new_err(format!(
-                                "failed to resolve NodeId {n} as Int32"
-                            )))
-                        }
-                    };
-                    out.push(v);
-                }
+                let out = materialize_signed_ints::<i32>(&self.interner, nodes, "Int32")?;
                 Ok(Arc::new(Int32Array::new(ScalarBuffer::from(out), None)))
             }
             IdArrowType::UInt32 => {
-                let mut out = Vec::with_capacity(nodes.len());
-                for &n in nodes {
-                    let u = self.interner.resolve_u64(n).ok_or_else(|| {
-                        PyRuntimeError::new_err(format!("failed to resolve NodeId {n} as UInt32"))
-                    })?;
-                    let v = u32::try_from(u).map_err(|_| {
-                        PyOverflowError::new_err(format!("ID {u} overflows UInt32"))
-                    })?;
-                    out.push(v);
-                }
+                let out = materialize_unsigned_ints::<u32>(&self.interner, nodes, "UInt32")?;
                 Ok(Arc::new(UInt32Array::new(ScalarBuffer::from(out), None)))
             }
             IdArrowType::Int64 => {
-                let mut out = Vec::with_capacity(nodes.len());
-                for &n in nodes {
-                    let v = match self.interner.resolve(n) {
-                        Some(ExternalId::U64(u)) => i64::try_from(u).map_err(|_| {
-                            PyOverflowError::new_err(format!("ID {u} overflows Int64"))
-                        })?,
-                        Some(ExternalId::Str(s)) => s.parse::<i64>().map_err(|_| {
-                            PyRuntimeError::new_err(format!("cannot parse '{s}' as Int64"))
-                        })?,
-                        _ => {
-                            return Err(PyRuntimeError::new_err(format!(
-                                "failed to resolve NodeId {n} as Int64"
-                            )))
-                        }
-                    };
-                    out.push(v);
-                }
+                let out = materialize_signed_ints::<i64>(&self.interner, nodes, "Int64")?;
                 Ok(Arc::new(Int64Array::new(ScalarBuffer::from(out), None)))
             }
             IdArrowType::UInt64 => {
-                let mut out = Vec::with_capacity(nodes.len());
-                for &n in nodes {
-                    let u = self.interner.resolve_u64(n).ok_or_else(|| {
-                        PyRuntimeError::new_err(format!("failed to resolve NodeId {n} as UInt64"))
-                    })?;
-                    out.push(u);
-                }
+                let out = materialize_unsigned_ints::<u64>(&self.interner, nodes, "UInt64")?;
                 Ok(Arc::new(UInt64Array::new(ScalarBuffer::from(out), None)))
             }
         }
@@ -645,10 +497,40 @@ impl IdColumnInterner {
 // Flexible Numeric & Boolean Extractors
 // ============================================================================
 
-/// Extract a non-null integer column as `Vec<i16>`.
-pub fn extract_i16_vec(array: &dyn Array, col_name: &str) -> PyResult<Vec<i16>> {
+fn map_primitive<P, Out, F>(
+    array: &dyn Array,
+    type_name: &str,
+    null_default: Option<Out>,
+    mut f: F,
+) -> PyResult<Vec<Out>>
+where
+    P: ArrowPrimitiveType,
+    Out: Copy,
+    F: FnMut(P::Native) -> PyResult<Out>,
+{
+    let arr = downcast_primitive::<P>(array, type_name)?;
+    let n = arr.len();
+    let mut out = Vec::with_capacity(n);
+    if arr.null_count() == 0 {
+        for &v in arr.values().as_ref() {
+            out.push(f(v)?);
+        }
+    } else {
+        let default = null_default.expect("non-null arrays checked before map_primitive");
+        for i in 0..n {
+            if arr.is_valid(i) {
+                out.push(f(arr.value(i))?);
+            } else {
+                out.push(default);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn check_non_null_numeric(array: &dyn Array, col_name: &str) -> PyResult<bool> {
     if array.is_empty() && array.data_type() == &DataType::Null {
-        return Ok(Vec::new());
+        return Ok(true);
     }
     if array.null_count() > 0 {
         return Err(PyValueError::new_err(format!(
@@ -656,222 +538,141 @@ pub fn extract_i16_vec(array: &dyn Array, col_name: &str) -> PyResult<Vec<i16>> 
             array.null_count()
         )));
     }
-    match array.data_type() {
-        DataType::Int16 => Ok(as_i16_slice(array)?.to_vec()),
-        DataType::Int32 => as_i32_slice(array)?
-            .iter()
-            .map(|&v| {
-                i16::try_from(v).map_err(|_| {
-                    PyOverflowError::new_err(format!("'{col_name}' value {v} overflows i16"))
-                })
-            })
-            .collect(),
-        DataType::Int64 => as_i64_slice(array)?
-            .iter()
-            .map(|&v| {
-                i16::try_from(v).map_err(|_| {
-                    PyOverflowError::new_err(format!("'{col_name}' value {v} overflows i16"))
-                })
-            })
-            .collect(),
-        DataType::UInt16 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<UInt16Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast UInt16Array"))?;
-            arr.values()
-                .iter()
-                .map(|&v| {
-                    i16::try_from(v).map_err(|_| {
-                        PyOverflowError::new_err(format!("'{col_name}' value {v} overflows i16"))
-                    })
-                })
-                .collect()
+    Ok(false)
+}
+
+fn extract_i16_impl(
+    array: &dyn Array,
+    col_name: &str,
+    null_default: Option<i16>,
+) -> PyResult<Vec<i16>> {
+    let n = array.len();
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    if let Some(default) = null_default {
+        if array.data_type() == &DataType::Null {
+            return Ok(vec![default; n]);
         }
-        DataType::UInt32 => as_u32_slice(array)?
-            .iter()
-            .map(|&v| {
-                i16::try_from(v).map_err(|_| {
-                    PyOverflowError::new_err(format!("'{col_name}' value {v} overflows i16"))
-                })
-            })
-            .collect(),
-        DataType::UInt64 => as_u64_slice(array)?
-            .iter()
-            .map(|&v| {
-                i16::try_from(v).map_err(|_| {
-                    PyOverflowError::new_err(format!("'{col_name}' value {v} overflows i16"))
-                })
-            })
-            .collect(),
+    } else if check_non_null_numeric(array, col_name)? {
+        return Ok(Vec::new());
+    }
+
+    let try_cast = |v: i128| {
+        i16::try_from(v)
+            .map_err(|_| PyOverflowError::new_err(format!("'{col_name}' value {v} overflows i16")))
+    };
+
+    match array.data_type() {
+        DataType::Int16 => map_primitive::<Int16Type, _, _>(array, "Int16", null_default, Ok),
+        DataType::Int32 => {
+            map_primitive::<Int32Type, _, _>(array, "Int32", null_default, |v| try_cast(v.into()))
+        }
+        DataType::Int64 => {
+            map_primitive::<Int64Type, _, _>(array, "Int64", null_default, |v| try_cast(v.into()))
+        }
+        DataType::UInt16 => {
+            map_primitive::<UInt16Type, _, _>(array, "UInt16", null_default, |v| try_cast(v.into()))
+        }
+        DataType::UInt32 => {
+            map_primitive::<UInt32Type, _, _>(array, "UInt32", null_default, |v| try_cast(v.into()))
+        }
+        DataType::UInt64 => {
+            map_primitive::<UInt64Type, _, _>(array, "UInt64", null_default, |v| try_cast(v.into()))
+        }
         other => Err(PyValueError::new_err(format!(
             "column '{col_name}' expects integer type, got {other:?}"
         ))),
     }
 }
 
+/// Extract a non-null integer column as `Vec<i16>`.
+pub fn extract_i16_vec(array: &dyn Array, col_name: &str) -> PyResult<Vec<i16>> {
+    extract_i16_impl(array, col_name, None)
+}
+
 /// Extract a nullable integer year column as `Vec<i16>`, encoding Arrow nulls as [`MISSING_YEAR`].
 pub fn extract_i16_nullable_as_missing(array: &dyn Array, col_name: &str) -> PyResult<Vec<i16>> {
-    let n = array.len();
-    if n == 0 {
-        return Ok(Vec::new());
-    }
-    if array.data_type() == &DataType::Null {
-        return Ok(vec![MISSING_YEAR; n]);
-    }
-    if array.null_count() == 0 {
-        return extract_i16_vec(array, col_name);
-    }
-
-    let mut out = Vec::with_capacity(n);
-    match array.data_type() {
-        DataType::Int16 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<Int16Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast Int16Array"))?;
-            for i in 0..n {
-                out.push(if arr.is_valid(i) {
-                    arr.value(i)
-                } else {
-                    MISSING_YEAR
-                });
-            }
-        }
-        DataType::Int32 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<Int32Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast Int32Array"))?;
-            for i in 0..n {
-                if arr.is_valid(i) {
-                    let v = arr.value(i);
-                    out.push(i16::try_from(v).map_err(|_| {
-                        PyOverflowError::new_err(format!("'{col_name}' value {v} overflows i16"))
-                    })?);
-                } else {
-                    out.push(MISSING_YEAR);
-                }
-            }
-        }
-        DataType::Int64 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast Int64Array"))?;
-            for i in 0..n {
-                if arr.is_valid(i) {
-                    let v = arr.value(i);
-                    out.push(i16::try_from(v).map_err(|_| {
-                        PyOverflowError::new_err(format!("'{col_name}' value {v} overflows i16"))
-                    })?);
-                } else {
-                    out.push(MISSING_YEAR);
-                }
-            }
-        }
-        DataType::UInt16 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<UInt16Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast UInt16Array"))?;
-            for i in 0..n {
-                if arr.is_valid(i) {
-                    let v = arr.value(i);
-                    out.push(i16::try_from(v).map_err(|_| {
-                        PyOverflowError::new_err(format!("'{col_name}' value {v} overflows i16"))
-                    })?);
-                } else {
-                    out.push(MISSING_YEAR);
-                }
-            }
-        }
-        DataType::UInt32 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<UInt32Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast UInt32Array"))?;
-            for i in 0..n {
-                if arr.is_valid(i) {
-                    let v = arr.value(i);
-                    out.push(i16::try_from(v).map_err(|_| {
-                        PyOverflowError::new_err(format!("'{col_name}' value {v} overflows i16"))
-                    })?);
-                } else {
-                    out.push(MISSING_YEAR);
-                }
-            }
-        }
-        DataType::UInt64 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<UInt64Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast UInt64Array"))?;
-            for i in 0..n {
-                if arr.is_valid(i) {
-                    let v = arr.value(i);
-                    out.push(i16::try_from(v).map_err(|_| {
-                        PyOverflowError::new_err(format!("'{col_name}' value {v} overflows i16"))
-                    })?);
-                } else {
-                    out.push(MISSING_YEAR);
-                }
-            }
-        }
-        other => {
-            return Err(PyValueError::new_err(format!(
-                "column '{col_name}' expects integer type, got {other:?}"
-            )));
-        }
-    }
-    Ok(out)
+    extract_i16_impl(array, col_name, Some(MISSING_YEAR))
 }
 
 /// Extract a non-null integer column as `Vec<i32>`.
 pub fn extract_i32_vec(array: &dyn Array, col_name: &str) -> PyResult<Vec<i32>> {
-    if array.is_empty() && array.data_type() == &DataType::Null {
+    if check_non_null_numeric(array, col_name)? {
         return Ok(Vec::new());
     }
-    if array.null_count() > 0 {
-        return Err(PyValueError::new_err(format!(
-            "column '{col_name}' contains {} null values",
-            array.null_count()
-        )));
-    }
+    let try_cast = |v: i128| {
+        i32::try_from(v)
+            .map_err(|_| PyOverflowError::new_err(format!("'{col_name}' value {v} overflows i32")))
+    };
     match array.data_type() {
-        DataType::Int32 => Ok(as_i32_slice(array)?.to_vec()),
-        DataType::Int16 => Ok(as_i16_slice(array)?.iter().map(|&v| i32::from(v)).collect()),
-        DataType::Int64 => as_i64_slice(array)?
-            .iter()
-            .map(|&v| {
-                i32::try_from(v).map_err(|_| {
-                    PyOverflowError::new_err(format!("'{col_name}' value {v} overflows i32"))
-                })
-            })
-            .collect(),
-        DataType::UInt16 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<UInt16Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast UInt16Array"))?;
-            Ok(arr.values().iter().map(|&v| i32::from(v)).collect())
+        DataType::Int32 => map_primitive::<Int32Type, _, _>(array, "Int32", None, Ok),
+        DataType::Int16 => {
+            map_primitive::<Int16Type, _, _>(array, "Int16", None, |v| Ok(i32::from(v)))
         }
-        DataType::UInt32 => as_u32_slice(array)?
-            .iter()
-            .map(|&v| {
-                i32::try_from(v).map_err(|_| {
-                    PyOverflowError::new_err(format!("'{col_name}' value {v} overflows i32"))
-                })
+        DataType::Int64 => {
+            map_primitive::<Int64Type, _, _>(array, "Int64", None, |v| try_cast(v.into()))
+        }
+        DataType::UInt16 => {
+            map_primitive::<UInt16Type, _, _>(array, "UInt16", None, |v| Ok(i32::from(v)))
+        }
+        DataType::UInt32 => {
+            map_primitive::<UInt32Type, _, _>(array, "UInt32", None, |v| try_cast(v.into()))
+        }
+        DataType::UInt64 => {
+            map_primitive::<UInt64Type, _, _>(array, "UInt64", None, |v| try_cast(v.into()))
+        }
+        other => Err(PyValueError::new_err(format!(
+            "column '{col_name}' expects integer type, got {other:?}"
+        ))),
+    }
+}
+
+fn extract_u32_impl(
+    array: &dyn Array,
+    col_name: &str,
+    null_default: Option<u32>,
+) -> PyResult<Vec<u32>> {
+    let n = array.len();
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    if let Some(default) = null_default {
+        if array.data_type() == &DataType::Null {
+            return Ok(vec![default; n]);
+        }
+    } else if check_non_null_numeric(array, col_name)? {
+        return Ok(Vec::new());
+    }
+
+    match array.data_type() {
+        DataType::UInt32 => map_primitive::<UInt32Type, _, _>(array, "UInt32", null_default, Ok),
+        DataType::UInt16 => {
+            map_primitive::<UInt16Type, _, _>(array, "UInt16", null_default, |v| Ok(u32::from(v)))
+        }
+        DataType::UInt8 => {
+            map_primitive::<UInt8Type, _, _>(array, "UInt8", null_default, |v| Ok(u32::from(v)))
+        }
+        DataType::Int16 => map_primitive::<Int16Type, _, _>(array, "Int16", null_default, |v| {
+            u32::try_from(v).map_err(|_| {
+                PyValueError::new_err(format!("'{col_name}' must be non-negative, got {v}"))
             })
-            .collect(),
-        DataType::UInt64 => as_u64_slice(array)?
-            .iter()
-            .map(|&v| {
-                i32::try_from(v).map_err(|_| {
-                    PyOverflowError::new_err(format!("'{col_name}' value {v} overflows i32"))
-                })
+        }),
+        DataType::Int32 => map_primitive::<Int32Type, _, _>(array, "Int32", null_default, |v| {
+            u32::try_from(v).map_err(|_| {
+                PyValueError::new_err(format!("'{col_name}' must be non-negative, got {v}"))
             })
-            .collect(),
+        }),
+        DataType::Int64 => map_primitive::<Int64Type, _, _>(array, "Int64", null_default, |v| {
+            u32::try_from(v).map_err(|_| {
+                PyValueError::new_err(format!("'{col_name}' value {v} out of range for u32"))
+            })
+        }),
+        DataType::UInt64 => map_primitive::<UInt64Type, _, _>(array, "UInt64", null_default, |v| {
+            u32::try_from(v).map_err(|_| {
+                PyOverflowError::new_err(format!("'{col_name}' value {v} overflows u32"))
+            })
+        }),
         other => Err(PyValueError::new_err(format!(
             "column '{col_name}' expects integer type, got {other:?}"
         ))),
@@ -880,243 +681,56 @@ pub fn extract_i32_vec(array: &dyn Array, col_name: &str) -> PyResult<Vec<i32>> 
 
 /// Extract a non-null non-negative integer column as `Vec<u32>`.
 pub fn extract_u32_vec(array: &dyn Array, col_name: &str) -> PyResult<Vec<u32>> {
-    if array.is_empty() && array.data_type() == &DataType::Null {
-        return Ok(Vec::new());
-    }
-    if array.null_count() > 0 {
-        return Err(PyValueError::new_err(format!(
-            "column '{col_name}' contains {} null values",
-            array.null_count()
-        )));
-    }
-    match array.data_type() {
-        DataType::UInt32 => Ok(as_u32_slice(array)?.to_vec()),
-        DataType::UInt16 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<UInt16Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast UInt16Array"))?;
-            Ok(arr.values().iter().map(|&v| u32::from(v)).collect())
-        }
-        DataType::UInt8 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<UInt8Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast UInt8Array"))?;
-            Ok(arr.values().iter().map(|&v| u32::from(v)).collect())
-        }
-        DataType::Int16 => as_i16_slice(array)?
-            .iter()
-            .map(|&v| {
-                u32::try_from(v).map_err(|_| {
-                    PyValueError::new_err(format!("'{col_name}' must be non-negative, got {v}"))
-                })
-            })
-            .collect(),
-        DataType::Int32 => as_i32_slice(array)?
-            .iter()
-            .map(|&v| {
-                u32::try_from(v).map_err(|_| {
-                    PyValueError::new_err(format!("'{col_name}' must be non-negative, got {v}"))
-                })
-            })
-            .collect(),
-        DataType::Int64 => as_i64_slice(array)?
-            .iter()
-            .map(|&v| {
-                u32::try_from(v).map_err(|_| {
-                    PyValueError::new_err(format!("'{col_name}' value {v} out of range for u32"))
-                })
-            })
-            .collect(),
-        DataType::UInt64 => as_u64_slice(array)?
-            .iter()
-            .map(|&v| {
-                u32::try_from(v).map_err(|_| {
-                    PyOverflowError::new_err(format!("'{col_name}' value {v} overflows u32"))
-                })
-            })
-            .collect(),
-        other => Err(PyValueError::new_err(format!(
-            "column '{col_name}' expects integer type, got {other:?}"
-        ))),
-    }
+    extract_u32_impl(array, col_name, None)
 }
 
 /// Extract a nullable non-negative integer column as `Vec<u32>`, mapping nulls to `0`.
 pub fn extract_u32_nullable_as_zero(array: &dyn Array, col_name: &str) -> PyResult<Vec<u32>> {
+    extract_u32_impl(array, col_name, Some(0))
+}
+
+fn extract_f64_impl(
+    array: &dyn Array,
+    col_name: &str,
+    null_default: Option<f64>,
+) -> PyResult<Vec<f64>> {
     let n = array.len();
     if n == 0 {
         return Ok(Vec::new());
     }
-    if array.data_type() == &DataType::Null {
-        return Ok(vec![0; n]);
-    }
-    if array.null_count() == 0 {
-        return extract_u32_vec(array, col_name);
+    if let Some(default) = null_default {
+        if array.data_type() == &DataType::Null {
+            return Ok(vec![default; n]);
+        }
+    } else if check_non_null_numeric(array, col_name)? {
+        return Ok(Vec::new());
     }
 
-    let mut out = Vec::with_capacity(n);
     match array.data_type() {
-        DataType::UInt32 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<UInt32Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast UInt32Array"))?;
-            for i in 0..n {
-                out.push(if arr.is_valid(i) { arr.value(i) } else { 0 });
-            }
-        }
-        DataType::Int32 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<Int32Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast Int32Array"))?;
-            for i in 0..n {
-                if arr.is_valid(i) {
-                    let v = arr.value(i);
-                    out.push(u32::try_from(v).map_err(|_| {
-                        PyValueError::new_err(format!("'{col_name}' must be non-negative, got {v}"))
-                    })?);
-                } else {
-                    out.push(0);
-                }
-            }
+        DataType::Float64 => map_primitive::<Float64Type, _, _>(array, "Float64", null_default, Ok),
+        DataType::Float32 => {
+            map_primitive::<Float32Type, _, _>(array, "Float32", null_default, |v| Ok(f64::from(v)))
         }
         DataType::Int64 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast Int64Array"))?;
-            for i in 0..n {
-                if arr.is_valid(i) {
-                    let v = arr.value(i);
-                    out.push(u32::try_from(v).map_err(|_| {
-                        PyValueError::new_err(format!("'{col_name}' value {v} out of u32 range"))
-                    })?);
-                } else {
-                    out.push(0);
-                }
-            }
+            map_primitive::<Int64Type, _, _>(array, "Int64", null_default, |v| Ok(v as f64))
+        }
+        DataType::Int32 => {
+            map_primitive::<Int32Type, _, _>(array, "Int32", null_default, |v| Ok(f64::from(v)))
+        }
+        DataType::Int16 => {
+            map_primitive::<Int16Type, _, _>(array, "Int16", null_default, |v| Ok(f64::from(v)))
         }
         DataType::UInt64 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<UInt64Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast UInt64Array"))?;
-            for i in 0..n {
-                if arr.is_valid(i) {
-                    let v = arr.value(i);
-                    out.push(u32::try_from(v).map_err(|_| {
-                        PyOverflowError::new_err(format!("'{col_name}' value {v} overflows u32"))
-                    })?);
-                } else {
-                    out.push(0);
-                }
-            }
+            map_primitive::<UInt64Type, _, _>(array, "UInt64", null_default, |v| Ok(v as f64))
         }
-        other => {
-            return Err(PyValueError::new_err(format!(
-                "column '{col_name}' expects integer type, got {other:?}"
-            )));
+        DataType::UInt32 => {
+            map_primitive::<UInt32Type, _, _>(array, "UInt32", null_default, |v| Ok(f64::from(v)))
         }
-    }
-    Ok(out)
-}
-
-/// Extract a non-null non-negative integer column as `Vec<u64>`.
-pub fn extract_u64_vec(array: &dyn Array, col_name: &str) -> PyResult<Vec<u64>> {
-    if array.is_empty() && array.data_type() == &DataType::Null {
-        return Ok(Vec::new());
-    }
-    if array.null_count() > 0 {
-        return Err(PyValueError::new_err(format!(
-            "column '{col_name}' contains {} null values",
-            array.null_count()
-        )));
-    }
-    match array.data_type() {
-        DataType::UInt64 => Ok(as_u64_slice(array)?.to_vec()),
-        DataType::UInt32 => Ok(as_u32_slice(array)?.iter().map(|&v| u64::from(v)).collect()),
-        DataType::Int32 => as_i32_slice(array)?
-            .iter()
-            .map(|&v| {
-                u64::try_from(v).map_err(|_| {
-                    PyValueError::new_err(format!("'{col_name}' must be non-negative, got {v}"))
-                })
-            })
-            .collect(),
-        DataType::Int64 => as_i64_slice(array)?
-            .iter()
-            .map(|&v| {
-                u64::try_from(v).map_err(|_| {
-                    PyValueError::new_err(format!("'{col_name}' must be non-negative, got {v}"))
-                })
-            })
-            .collect(),
-        other => Err(PyValueError::new_err(format!(
-            "column '{col_name}' expects integer type, got {other:?}"
-        ))),
-    }
-}
-
-/// Extract a non-null numeric column as `Vec<f32>`.
-pub fn extract_f32_vec(array: &dyn Array, col_name: &str) -> PyResult<Vec<f32>> {
-    if array.is_empty() && array.data_type() == &DataType::Null {
-        return Ok(Vec::new());
-    }
-    if array.null_count() > 0 {
-        return Err(PyValueError::new_err(format!(
-            "column '{col_name}' contains {} null values",
-            array.null_count()
-        )));
-    }
-    match array.data_type() {
-        DataType::Float32 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<Float32Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast Float32Array"))?;
-            Ok(arr.values().as_ref().to_vec())
-        }
-        DataType::Float64 => Ok(as_f64_slice(array)?.iter().map(|&v| v as f32).collect()),
-        other => Err(PyValueError::new_err(format!(
-            "column '{col_name}' expects Float32 or Float64, got {other:?}"
-        ))),
-    }
-}
-
-/// Extract a non-null numeric column (float or integer) as `Vec<f64>`.
-pub fn extract_f64_vec(array: &dyn Array, col_name: &str) -> PyResult<Vec<f64>> {
-    if array.is_empty() && array.data_type() == &DataType::Null {
-        return Ok(Vec::new());
-    }
-    if array.null_count() > 0 {
-        return Err(PyValueError::new_err(format!(
-            "column '{col_name}' contains {} null values",
-            array.null_count()
-        )));
-    }
-    match array.data_type() {
-        DataType::Float64 => Ok(as_f64_slice(array)?.to_vec()),
-        DataType::Float32 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<Float32Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast Float32Array"))?;
-            Ok(arr.values().iter().map(|&v| f64::from(v)).collect())
-        }
-        DataType::Int64 => Ok(as_i64_slice(array)?.iter().map(|&v| v as f64).collect()),
-        DataType::Int32 => Ok(as_i32_slice(array)?.iter().map(|&v| f64::from(v)).collect()),
-        DataType::Int16 => Ok(as_i16_slice(array)?.iter().map(|&v| f64::from(v)).collect()),
-        DataType::UInt64 => Ok(as_u64_slice(array)?.iter().map(|&v| v as f64).collect()),
-        DataType::UInt32 => Ok(as_u32_slice(array)?.iter().map(|&v| f64::from(v)).collect()),
         DataType::UInt16 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<UInt16Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast UInt16Array"))?;
-            Ok(arr.values().iter().map(|&v| f64::from(v)).collect())
+            map_primitive::<UInt16Type, _, _>(array, "UInt16", null_default, |v| Ok(f64::from(v)))
+        }
+        DataType::UInt8 => {
+            map_primitive::<UInt8Type, _, _>(array, "UInt8", null_default, |v| Ok(f64::from(v)))
         }
         other => Err(PyValueError::new_err(format!(
             "column '{col_name}' expects numeric type, got {other:?}"
@@ -1124,106 +738,14 @@ pub fn extract_f64_vec(array: &dyn Array, col_name: &str) -> PyResult<Vec<f64>> 
     }
 }
 
+/// Extract a non-null numeric column (float or integer) as `Vec<f64>`.
+pub fn extract_f64_vec(array: &dyn Array, col_name: &str) -> PyResult<Vec<f64>> {
+    extract_f64_impl(array, col_name, None)
+}
+
 /// Extract a nullable numeric column as `Vec<f64>`, mapping Arrow nulls to `f64::NAN`.
 pub fn extract_f64_nullable_as_nan(array: &dyn Array, col_name: &str) -> PyResult<Vec<f64>> {
-    let n = array.len();
-    if n == 0 {
-        return Ok(Vec::new());
-    }
-    if array.data_type() == &DataType::Null {
-        return Ok(vec![f64::NAN; n]);
-    }
-    if array.null_count() == 0 {
-        return extract_f64_vec(array, col_name);
-    }
-
-    let mut out = Vec::with_capacity(n);
-    match array.data_type() {
-        DataType::Float64 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<Float64Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast Float64Array"))?;
-            for i in 0..n {
-                out.push(if arr.is_valid(i) {
-                    arr.value(i)
-                } else {
-                    f64::NAN
-                });
-            }
-        }
-        DataType::Float32 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<Float32Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast Float32Array"))?;
-            for i in 0..n {
-                out.push(if arr.is_valid(i) {
-                    f64::from(arr.value(i))
-                } else {
-                    f64::NAN
-                });
-            }
-        }
-        DataType::Int64 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast Int64Array"))?;
-            for i in 0..n {
-                out.push(if arr.is_valid(i) {
-                    arr.value(i) as f64
-                } else {
-                    f64::NAN
-                });
-            }
-        }
-        DataType::Int32 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<Int32Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast Int32Array"))?;
-            for i in 0..n {
-                out.push(if arr.is_valid(i) {
-                    f64::from(arr.value(i))
-                } else {
-                    f64::NAN
-                });
-            }
-        }
-        DataType::UInt64 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<UInt64Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast UInt64Array"))?;
-            for i in 0..n {
-                out.push(if arr.is_valid(i) {
-                    arr.value(i) as f64
-                } else {
-                    f64::NAN
-                });
-            }
-        }
-        DataType::UInt32 => {
-            let arr = array
-                .as_any()
-                .downcast_ref::<UInt32Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast UInt32Array"))?;
-            for i in 0..n {
-                out.push(if arr.is_valid(i) {
-                    f64::from(arr.value(i))
-                } else {
-                    f64::NAN
-                });
-            }
-        }
-        other => {
-            return Err(PyValueError::new_err(format!(
-                "column '{col_name}' expects numeric type, got {other:?}"
-            )));
-        }
-    }
-    Ok(out)
+    extract_f64_impl(array, col_name, Some(f64::NAN))
 }
 
 /// Extract a boolean column as `Vec<bool>` (nulls treated as `false`).
@@ -1257,57 +779,54 @@ pub fn is_float_array(array: &dyn Array) -> bool {
 // Embedding Matrix Extraction (Zero-Copy FixedSizeList + List / LargeList)
 // ============================================================================
 
-/// Zero-copy borrowed or owned flat `f32` embedding buffer.
+/// Zero-copy borrowed or owned flat numeric buffer backing a row-major embedding matrix.
 #[derive(Debug)]
-pub enum FlatF32 {
-    /// Zero-copy slice into an Arrow [`Float32Array`] backing a `FixedSizeList<Float32>`.
+pub enum FlatBuffer<P: ArrowPrimitiveType> {
+    /// Zero-copy slice into an Arrow [`PrimitiveArray<P>`] backing a `FixedSizeList`.
     Borrowed {
         /// Retained reference to the backing Arrow buffer array.
-        array: Arc<Float32Array>,
+        array: Arc<PrimitiveArray<P>>,
         /// Start element offset.
         start: usize,
         /// End element offset (exclusive).
         end: usize,
     },
     /// Contiguous owned buffer (constructed for `List`/`LargeList` or remapped embeddings).
-    Owned(Vec<f32>),
+    Owned(Vec<P::Native>),
 }
 
-impl FlatF32 {
-    /// Borrow the contiguous flat `f32` slice.
+impl<P: ArrowPrimitiveType> FlatBuffer<P> {
+    /// Borrow the contiguous flat slice.
     #[inline]
-    pub fn as_slice(&self) -> &[f32] {
+    pub fn as_slice(&self) -> &[P::Native] {
         match self {
             Self::Borrowed { array, start, end } => &array.values().as_ref()[*start..*end],
             Self::Owned(v) => v.as_slice(),
         }
     }
-}
 
-/// Zero-copy borrowed or owned flat `f64` embedding buffer.
-#[derive(Debug)]
-pub enum FlatF64 {
-    /// Zero-copy slice into an Arrow [`Float64Array`] backing a `FixedSizeList<Float64>`.
-    Borrowed {
-        /// Retained reference to the backing Arrow buffer array.
-        array: Arc<Float64Array>,
-        /// Start element offset.
-        start: usize,
-        /// End element offset (exclusive).
-        end: usize,
-    },
-    /// Contiguous owned buffer (constructed for `List`/`LargeList` or remapped embeddings).
-    Owned(Vec<f64>),
-}
-
-impl FlatF64 {
-    /// Borrow the contiguous flat `f64` slice.
-    #[inline]
-    pub fn as_slice(&self) -> &[f64] {
-        match self {
-            Self::Borrowed { array, start, end } => &array.values().as_ref()[*start..*end],
-            Self::Owned(v) => v.as_slice(),
+    fn remap_to_nodes(
+        &self,
+        dim: usize,
+        valid_mask: Option<&[bool]>,
+        row_nodes: &[NodeId],
+        unique_len: usize,
+        zero: P::Native,
+    ) -> (Self, Vec<bool>) {
+        let src = self.as_slice();
+        let mut out = vec![zero; unique_len * dim];
+        let mut out_valid = vec![false; unique_len];
+        for (row_idx, &node) in row_nodes.iter().enumerate() {
+            let is_ok = valid_mask.is_none_or(|m| m[row_idx]);
+            let dst_idx = node as usize;
+            if is_ok {
+                let s = row_idx * dim;
+                let d = dst_idx * dim;
+                out[d..d + dim].copy_from_slice(&src[s..s + dim]);
+                out_valid[dst_idx] = true;
+            }
         }
+        (Self::Owned(out), out_valid)
     }
 }
 
@@ -1317,7 +836,7 @@ pub enum ExtractedEmbeddings {
     /// `f32` embedding matrix (`data.as_slice().len() == n_items * dim`).
     F32 {
         /// Flat row-major data (zero-copy for `FixedSizeList<Float32>`).
-        data: FlatF32,
+        data: FlatBuffer<Float32Type>,
         /// Embedding dimensionality `d`.
         dim: usize,
         /// Optional per-row validity mask (`false` for null rows or rows with null coordinates).
@@ -1326,7 +845,7 @@ pub enum ExtractedEmbeddings {
     /// `f64` embedding matrix (`data.as_slice().len() == n_items * dim`).
     F64 {
         /// Flat row-major data (zero-copy for `FixedSizeList<Float64>`).
-        data: FlatF64,
+        data: FlatBuffer<Float64Type>,
         /// Embedding dimensionality `d`.
         dim: usize,
         /// Optional per-row validity mask (`false` for null rows or rows with null coordinates).
@@ -1355,54 +874,94 @@ impl ExtractedEmbeddings {
     /// Remap rows onto dense `unique_len` node indices (used only when duplicate `emb_paper_id`s
     /// were supplied; unique inputs keep the zero-copy borrowed buffer directly).
     pub fn remap_to_nodes(self, row_nodes: &[NodeId], unique_len: usize) -> Self {
-        let dim = self.dim();
         match self {
             Self::F32 {
-                data, valid_mask, ..
+                data,
+                dim,
+                valid_mask,
             } => {
-                let src = data.as_slice();
-                let mut out = vec![0.0_f32; unique_len * dim];
-                let mut out_valid = vec![false; unique_len];
-                for (row_idx, &node) in row_nodes.iter().enumerate() {
-                    let is_ok = valid_mask.as_ref().is_none_or(|m| m[row_idx]);
-                    let dst_idx = node as usize;
-                    if is_ok {
-                        let s = row_idx * dim;
-                        let d = dst_idx * dim;
-                        out[d..d + dim].copy_from_slice(&src[s..s + dim]);
-                        out_valid[dst_idx] = true;
-                    }
-                }
+                let (remapped, out_valid) =
+                    data.remap_to_nodes(dim, valid_mask.as_deref(), row_nodes, unique_len, 0.0);
                 Self::F32 {
-                    data: FlatF32::Owned(out),
+                    data: remapped,
                     dim,
                     valid_mask: Some(out_valid),
                 }
             }
             Self::F64 {
-                data, valid_mask, ..
+                data,
+                dim,
+                valid_mask,
             } => {
-                let src = data.as_slice();
-                let mut out = vec![0.0_f64; unique_len * dim];
-                let mut out_valid = vec![false; unique_len];
-                for (row_idx, &node) in row_nodes.iter().enumerate() {
-                    let is_ok = valid_mask.as_ref().is_none_or(|m| m[row_idx]);
-                    let dst_idx = node as usize;
-                    if is_ok {
-                        let s = row_idx * dim;
-                        let d = dst_idx * dim;
-                        out[d..d + dim].copy_from_slice(&src[s..s + dim]);
-                        out_valid[dst_idx] = true;
-                    }
-                }
+                let (remapped, out_valid) =
+                    data.remap_to_nodes(dim, valid_mask.as_deref(), row_nodes, unique_len, 0.0);
                 Self::F64 {
-                    data: FlatF64::Owned(out),
+                    data: remapped,
                     dim,
                     valid_mask: Some(out_valid),
                 }
             }
         }
     }
+}
+
+fn borrow_fixed_size_child<P: ArrowPrimitiveType>(
+    child: &dyn Array,
+    type_name: &str,
+    start: usize,
+    end: usize,
+) -> PyResult<FlatBuffer<P>> {
+    let typed = downcast_primitive::<P>(child, type_name)?.clone();
+    Ok(FlatBuffer::Borrowed {
+        array: Arc::new(typed),
+        start,
+        end,
+    })
+}
+
+fn extract_variable_list_typed<P, FValid, FBounds>(
+    n: usize,
+    dim: usize,
+    is_valid: FValid,
+    bounds: FBounds,
+    child: &dyn Array,
+    type_name: &str,
+    zero: P::Native,
+) -> PyResult<(FlatBuffer<P>, Option<Vec<bool>>)>
+where
+    P: ArrowPrimitiveType,
+    FValid: Fn(usize) -> bool,
+    FBounds: Fn(usize) -> (usize, usize),
+{
+    let typed = downcast_primitive::<P>(child, type_name)?;
+    let vals = typed.values().as_ref();
+    let child_has_nulls = child.null_count() > 0;
+    let mut flat = vec![zero; n * dim];
+    let mut valid_mask = vec![false; n];
+    let mut all_valid = true;
+
+    for (i, slot) in valid_mask.iter_mut().enumerate() {
+        if !is_valid(i) {
+            all_valid = false;
+            continue;
+        }
+        let (s, e) = bounds(i);
+        if e - s != dim {
+            all_valid = false;
+            continue;
+        }
+        if child_has_nulls && (s..e).any(|idx| !child.is_valid(idx)) {
+            all_valid = false;
+            continue;
+        }
+        flat[i * dim..(i + 1) * dim].copy_from_slice(&vals[s..e]);
+        *slot = true;
+    }
+
+    Ok((
+        FlatBuffer::Owned(flat),
+        if all_valid { None } else { Some(valid_mask) },
+    ))
 }
 
 /// Extract an embedding matrix from `FixedSizeList<Float32/Float64>`, `List<Float32/Float64>`,
@@ -1438,11 +997,8 @@ pub fn extract_embedding_matrix(array: &ArrayRef, col_name: &str) -> PyResult<Ex
                     }
                     if child.null_count() > 0 {
                         let row_start = start + i * dim;
-                        for j in 0..dim {
-                            if !child.is_valid(row_start + j) {
-                                *slot = false;
-                                break;
-                            }
+                        if (0..dim).any(|j| !child.is_valid(row_start + j)) {
+                            *slot = false;
                         }
                     }
                 }
@@ -1450,38 +1006,26 @@ pub fn extract_embedding_matrix(array: &ArrayRef, col_name: &str) -> PyResult<Ex
             };
 
             match item_field.data_type() {
-                DataType::Float32 => {
-                    let f32_arr = child
-                        .as_any()
-                        .downcast_ref::<Float32Array>()
-                        .ok_or_else(|| PyValueError::new_err("failed to downcast Float32Array"))?
-                        .clone();
-                    Ok(ExtractedEmbeddings::F32 {
-                        data: FlatF32::Borrowed {
-                            array: Arc::new(f32_arr),
-                            start,
-                            end,
-                        },
-                        dim,
-                        valid_mask,
-                    })
-                }
-                DataType::Float64 => {
-                    let f64_arr = child
-                        .as_any()
-                        .downcast_ref::<Float64Array>()
-                        .ok_or_else(|| PyValueError::new_err("failed to downcast Float64Array"))?
-                        .clone();
-                    Ok(ExtractedEmbeddings::F64 {
-                        data: FlatF64::Borrowed {
-                            array: Arc::new(f64_arr),
-                            start,
-                            end,
-                        },
-                        dim,
-                        valid_mask,
-                    })
-                }
+                DataType::Float32 => Ok(ExtractedEmbeddings::F32 {
+                    data: borrow_fixed_size_child::<Float32Type>(
+                        child.as_ref(),
+                        "Float32",
+                        start,
+                        end,
+                    )?,
+                    dim,
+                    valid_mask,
+                }),
+                DataType::Float64 => Ok(ExtractedEmbeddings::F64 {
+                    data: borrow_fixed_size_child::<Float64Type>(
+                        child.as_ref(),
+                        "Float64",
+                        start,
+                        end,
+                    )?,
+                    dim,
+                    valid_mask,
+                }),
                 other => Err(PyValueError::new_err(format!(
                     "embedding column '{col_name}' expects Float32 or Float64 elements, got {other:?}"
                 ))),
@@ -1493,12 +1037,11 @@ pub fn extract_embedding_matrix(array: &ArrayRef, col_name: &str) -> PyResult<Ex
                 .downcast_ref::<ListArray>()
                 .ok_or_else(|| PyValueError::new_err("failed to downcast ListArray"))?;
             let offsets = list.value_offsets();
-            let child = list.values();
             extract_variable_list_embeddings(
                 n,
                 |i| list.is_valid(i),
                 |i| (offsets[i] as usize, offsets[i + 1] as usize),
-                child.as_ref(),
+                list.values().as_ref(),
                 item_field.data_type(),
                 col_name,
             )
@@ -1509,18 +1052,17 @@ pub fn extract_embedding_matrix(array: &ArrayRef, col_name: &str) -> PyResult<Ex
                 .downcast_ref::<LargeListArray>()
                 .ok_or_else(|| PyValueError::new_err("failed to downcast LargeListArray"))?;
             let offsets = list.value_offsets();
-            let child = list.values();
             extract_variable_list_embeddings(
                 n,
                 |i| list.is_valid(i),
                 |i| (offsets[i] as usize, offsets[i + 1] as usize),
-                child.as_ref(),
+                list.values().as_ref(),
                 item_field.data_type(),
                 col_name,
             )
         }
         DataType::Null if n == 0 => Ok(ExtractedEmbeddings::F32 {
-            data: FlatF32::Owned(Vec::new()),
+            data: FlatBuffer::Owned(Vec::new()),
             dim: 1,
             valid_mask: None,
         }),
@@ -1542,22 +1084,24 @@ where
     FValid: Fn(usize) -> bool,
     FBounds: Fn(usize) -> (usize, usize),
 {
+    let empty_or_invalid = |len: usize, mask: Option<Vec<bool>>| match item_dt {
+        DataType::Float32 => Ok(ExtractedEmbeddings::F32 {
+            data: FlatBuffer::Owned(vec![0.0_f32; len]),
+            dim: 1,
+            valid_mask: mask,
+        }),
+        DataType::Float64 => Ok(ExtractedEmbeddings::F64 {
+            data: FlatBuffer::Owned(vec![0.0_f64; len]),
+            dim: 1,
+            valid_mask: mask,
+        }),
+        other => Err(PyValueError::new_err(format!(
+            "embedding column '{col_name}' expects Float32 or Float64 elements, got {other:?}"
+        ))),
+    };
+
     if n == 0 {
-        return match item_dt {
-            DataType::Float32 => Ok(ExtractedEmbeddings::F32 {
-                data: FlatF32::Owned(Vec::new()),
-                dim: 1,
-                valid_mask: None,
-            }),
-            DataType::Float64 => Ok(ExtractedEmbeddings::F64 {
-                data: FlatF64::Owned(Vec::new()),
-                dim: 1,
-                valid_mask: None,
-            }),
-            other => Err(PyValueError::new_err(format!(
-                "embedding column '{col_name}' expects Float32 or Float64 elements, got {other:?}"
-            ))),
-        };
+        return empty_or_invalid(0, None);
     }
 
     let mut inferred_dim: Option<usize> = None;
@@ -1581,89 +1125,29 @@ where
         }
     }
 
-    // All rows are null or empty -> emit dummy dim=1 all-invalid matrix.
     let Some(dim) = inferred_dim else {
-        let mask = Some(vec![false; n]);
-        return match item_dt {
-            DataType::Float32 => Ok(ExtractedEmbeddings::F32 {
-                data: FlatF32::Owned(vec![0.0_f32; n]),
-                dim: 1,
-                valid_mask: mask,
-            }),
-            DataType::Float64 => Ok(ExtractedEmbeddings::F64 {
-                data: FlatF64::Owned(vec![0.0_f64; n]),
-                dim: 1,
-                valid_mask: mask,
-            }),
-            other => Err(PyValueError::new_err(format!(
-                "embedding column '{col_name}' expects Float32 or Float64 elements, got {other:?}"
-            ))),
-        };
+        return empty_or_invalid(n, Some(vec![false; n]));
     };
-
-    let child_has_nulls = child.null_count() > 0;
-    let mut valid_mask = vec![false; n];
-    let mut all_valid = true;
 
     match item_dt {
         DataType::Float32 => {
-            let f32_arr = child
-                .as_any()
-                .downcast_ref::<Float32Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast Float32Array"))?;
-            let vals = f32_arr.values().as_ref();
-            let mut flat = vec![0.0_f32; n * dim];
-            for (i, slot) in valid_mask.iter_mut().enumerate() {
-                if !is_valid(i) {
-                    all_valid = false;
-                    continue;
-                }
-                let (s, e) = bounds(i);
-                if e - s != dim {
-                    all_valid = false;
-                    continue;
-                }
-                if child_has_nulls && (s..e).any(|idx| !child.is_valid(idx)) {
-                    all_valid = false;
-                    continue;
-                }
-                flat[i * dim..(i + 1) * dim].copy_from_slice(&vals[s..e]);
-                *slot = true;
-            }
+            let (data, valid_mask) = extract_variable_list_typed::<Float32Type, _, _>(
+                n, dim, is_valid, bounds, child, "Float32", 0.0,
+            )?;
             Ok(ExtractedEmbeddings::F32 {
-                data: FlatF32::Owned(flat),
+                data,
                 dim,
-                valid_mask: if all_valid { None } else { Some(valid_mask) },
+                valid_mask,
             })
         }
         DataType::Float64 => {
-            let f64_arr = child
-                .as_any()
-                .downcast_ref::<Float64Array>()
-                .ok_or_else(|| PyValueError::new_err("failed to downcast Float64Array"))?;
-            let vals = f64_arr.values().as_ref();
-            let mut flat = vec![0.0_f64; n * dim];
-            for (i, slot) in valid_mask.iter_mut().enumerate() {
-                if !is_valid(i) {
-                    all_valid = false;
-                    continue;
-                }
-                let (s, e) = bounds(i);
-                if e - s != dim {
-                    all_valid = false;
-                    continue;
-                }
-                if child_has_nulls && (s..e).any(|idx| !child.is_valid(idx)) {
-                    all_valid = false;
-                    continue;
-                }
-                flat[i * dim..(i + 1) * dim].copy_from_slice(&vals[s..e]);
-                *slot = true;
-            }
+            let (data, valid_mask) = extract_variable_list_typed::<Float64Type, _, _>(
+                n, dim, is_valid, bounds, child, "Float64", 0.0,
+            )?;
             Ok(ExtractedEmbeddings::F64 {
-                data: FlatF64::Owned(flat),
+                data,
                 dim,
-                valid_mask: if all_valid { None } else { Some(valid_mask) },
+                valid_mask,
             })
         }
         other => Err(PyValueError::new_err(format!(
@@ -1673,7 +1157,7 @@ where
 }
 
 // ============================================================================
-// O(N + E) CSR Grouping Helper
+// O(N + E) CSR Grouping Helpers
 // ============================================================================
 
 /// Group flat `(entity_nodes, values)` entries into CSR `(offsets, grouped_values)` in $O(N + E)$
@@ -1738,14 +1222,18 @@ pub fn group_indices_by_node(
 // Arrow Output Builders & PyTable Helpers
 // ============================================================================
 
+fn primitive_vec_to_array<P: ArrowPrimitiveType>(values: Vec<P::Native>) -> ArrayRef {
+    Arc::new(PrimitiveArray::<P>::new(ScalarBuffer::from(values), None))
+}
+
 /// Wrap `Vec<u8>` into a non-null `UInt8` [`ArrayRef`].
 pub fn u8_vec_to_array(values: Vec<u8>) -> ArrayRef {
-    Arc::new(UInt8Array::new(ScalarBuffer::from(values), None))
+    primitive_vec_to_array::<UInt8Type>(values)
 }
 
 /// Wrap `Vec<u32>` into a non-null `UInt32` [`ArrayRef`].
 pub fn u32_vec_to_array(values: Vec<u32>) -> ArrayRef {
-    Arc::new(UInt32Array::new(ScalarBuffer::from(values), None))
+    primitive_vec_to_array::<UInt32Type>(values)
 }
 
 /// Wrap `Vec<Option<u32>>` into a nullable `UInt32` [`ArrayRef`].
@@ -1755,12 +1243,12 @@ pub fn opt_u32_vec_to_array(values: Vec<Option<u32>>) -> ArrayRef {
 
 /// Wrap `Vec<u64>` into a non-null `UInt64` [`ArrayRef`].
 pub fn u64_vec_to_array(values: Vec<u64>) -> ArrayRef {
-    Arc::new(UInt64Array::new(ScalarBuffer::from(values), None))
+    primitive_vec_to_array::<UInt64Type>(values)
 }
 
 /// Wrap `Vec<i16>` into a non-null `Int16` [`ArrayRef`].
 pub fn i16_vec_to_array(values: Vec<i16>) -> ArrayRef {
-    Arc::new(Int16Array::new(ScalarBuffer::from(values), None))
+    primitive_vec_to_array::<Int16Type>(values)
 }
 
 /// Wrap `Vec<Option<i16>>` into a nullable `Int16` [`ArrayRef`].
@@ -1771,7 +1259,7 @@ pub fn opt_i16_vec_to_array(values: Vec<Option<i16>>) -> ArrayRef {
 /// Wrap `Vec<i16>` into a nullable `Int16` [`ArrayRef`], mapping [`MISSING_YEAR`] to Arrow null.
 pub fn i16_vec_missing_to_null_array(values: Vec<i16>) -> ArrayRef {
     if values.iter().all(|&y| y != MISSING_YEAR) {
-        return Arc::new(Int16Array::new(ScalarBuffer::from(values), None));
+        return i16_vec_to_array(values);
     }
     let nulls = NullBuffer::from_iter(values.iter().map(|&y| y != MISSING_YEAR));
     Arc::new(Int16Array::new(ScalarBuffer::from(values), Some(nulls)))
@@ -1789,14 +1277,14 @@ pub fn opt_bool_vec_to_array(values: Vec<Option<bool>>) -> ArrayRef {
 
 /// Wrap `Vec<f64>` into a non-null `Float64` [`ArrayRef`] without copying.
 pub fn f64_vec_to_array(values: Vec<f64>) -> ArrayRef {
-    Arc::new(Float64Array::new(ScalarBuffer::from(values), None))
+    primitive_vec_to_array::<Float64Type>(values)
 }
 
 /// Wrap `Vec<f64>` into a nullable `Float64` [`ArrayRef`] mapping `f64::NAN` to Arrow null
 /// (zero-copy over the `Vec<f64>` values buffer).
 pub fn f64_vec_nan_to_null_array(values: Vec<f64>) -> ArrayRef {
     if values.iter().all(|v| !v.is_nan()) {
-        return Arc::new(Float64Array::new(ScalarBuffer::from(values), None));
+        return f64_vec_to_array(values);
     }
     let nulls = NullBuffer::from_iter(values.iter().map(|v| !v.is_nan()));
     Arc::new(Float64Array::new(ScalarBuffer::from(values), Some(nulls)))
@@ -1820,53 +1308,6 @@ pub fn build_py_table(columns: Vec<(&str, ArrayRef, bool)>) -> PyResult<PyTable>
     let schema = Arc::new(Schema::new(fields));
     let batch = RecordBatch::try_new(Arc::clone(&schema), arrays).map_err(arrow_err_to_py)?;
     PyTable::try_new(vec![batch], schema)
-}
-
-/// Wrap an owned `Vec<u32>` into a zero-copy Arrow [`PyArray`].
-pub fn u32_vec_to_py_array(name: &str, values: Vec<u32>) -> PyArray {
-    let array: ArrayRef = Arc::new(UInt32Array::new(ScalarBuffer::from(values), None));
-    let field = Arc::new(Field::new(name, DataType::UInt32, false));
-    PyArray::new(array, field)
-}
-
-/// Wrap an owned `Vec<u64>` into a zero-copy Arrow [`PyArray`].
-pub fn u64_vec_to_py_array(name: &str, values: Vec<u64>) -> PyArray {
-    let array: ArrayRef = Arc::new(UInt64Array::new(ScalarBuffer::from(values), None));
-    let field = Arc::new(Field::new(name, DataType::UInt64, false));
-    PyArray::new(array, field)
-}
-
-/// Wrap an owned `Vec<i16>` into a zero-copy Arrow [`PyArray`].
-pub fn i16_vec_to_py_array(name: &str, values: Vec<i16>) -> PyArray {
-    let array: ArrayRef = Arc::new(Int16Array::new(ScalarBuffer::from(values), None));
-    let field = Arc::new(Field::new(name, DataType::Int16, false));
-    PyArray::new(array, field)
-}
-
-/// Wrap an owned `Vec<i32>` into a zero-copy Arrow [`PyArray`].
-pub fn i32_vec_to_py_array(name: &str, values: Vec<i32>) -> PyArray {
-    let array: ArrayRef = Arc::new(Int32Array::new(ScalarBuffer::from(values), None));
-    let field = Arc::new(Field::new(name, DataType::Int32, false));
-    PyArray::new(array, field)
-}
-
-/// Wrap an owned `Vec<i64>` into a zero-copy Arrow [`PyArray`].
-pub fn i64_vec_to_py_array(name: &str, values: Vec<i64>) -> PyArray {
-    let array: ArrayRef = Arc::new(Int64Array::new(ScalarBuffer::from(values), None));
-    let field = Arc::new(Field::new(name, DataType::Int64, false));
-    PyArray::new(array, field)
-}
-
-/// Wrap an owned `Vec<f64>` into a zero-copy Arrow [`PyArray`].
-pub fn f64_vec_to_py_array(name: &str, values: Vec<f64>) -> PyArray {
-    let array: ArrayRef = Arc::new(Float64Array::new(ScalarBuffer::from(values), None));
-    let field = Arc::new(Field::new(name, DataType::Float64, false));
-    PyArray::new(array, field)
-}
-
-/// Wrap an Arrow [`RecordBatch`] into a zero-copy [`PyRecordBatch`].
-pub fn record_batch_to_py(batch: RecordBatch) -> PyRecordBatch {
-    PyRecordBatch::new(batch)
 }
 
 /// Wrap Arrow [`RecordBatch`] chunks and [`SchemaRef`] into a zero-copy [`PyTable`].
