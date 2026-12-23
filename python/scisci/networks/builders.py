@@ -11,26 +11,28 @@ the result to disk.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Literal
 
 import polars as pl
 
 from scisci._bridge import (
+    ColSpec,
     Frame,
     IdInput,
+    OutputPath,
     _collect_columns,
     _extract_id_series,
+    _extract_optional_id_series,
     _get_core,
+    _require_columns,
+    _resolve_active_cols,
     _schema_of,
     _to_df,
-)
-from scisci._polars import (
-    _preserve_frame_type,
-    _require_columns,
     _to_lazy,
+    finalize_output,
+    resolve_table_cols,
 )
-from scisci.io.tabular import ColSpec, OutputPath, finalize_output, resolve_table_cols
+from scisci._polars import _preserve_frame_type
 from scisci.schema import Cols
 
 BipartiteMode = Literal["rows", "cols", "coauthorship", "cocitation", "cociting"]
@@ -217,19 +219,13 @@ def citation_net(
     if remove_author_self_citations and paper_authors is None:
         raise ValueError("paper_authors is required when remove_author_self_citations=True")
 
-    if isinstance(paper_col, str):
-        papers_paper_col = pa_paper_col = paper_col
-    elif isinstance(paper_col, Mapping):
-        papers_paper_col, pa_paper_col = resolve_table_cols(
-            paper_col, ("papers", "paper_authors"), default=Cols.PAPER_ID
-        )
-    elif len(paper_col) == 1:
-        (only_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
-        papers_paper_col = pa_paper_col = only_col
-    else:
-        papers_paper_col, pa_paper_col = resolve_table_cols(
-            paper_col, ("papers", "paper_authors"), default=Cols.PAPER_ID
-        )
+    resolved_pcols = _resolve_active_cols(
+        paper_col,
+        (("papers", papers), ("paper_authors", paper_authors)),
+        default=Cols.PAPER_ID,
+    )
+    papers_paper_col = resolved_pcols["papers"]
+    pa_paper_col = resolved_pcols["paper_authors"]
 
     core = _get_core()
     effective_constraint: CitationFocusConstraint
@@ -288,15 +284,11 @@ def citation_net(
             p_yrs = refs_df[citing_year_col]
 
     id_dtype = p_ids.dtype if p_ids is not None else refs_df[citing_col].dtype
-    focus_series = (
-        _extract_id_series(
-            focus_paper_ids,
-            id_dtype=id_dtype,
-            col_name=papers_paper_col,
-            param_name="focus_paper_ids",
-        )
-        if focus_paper_ids is not None
-        else None
+    focus_series = _extract_optional_id_series(
+        focus_paper_ids,
+        id_dtype=id_dtype,
+        col_name=papers_paper_col,
+        param_name="focus_paper_ids",
     )
 
     tbl = core.citation_subgraph(
@@ -343,9 +335,13 @@ def coauthor_net(
     if focus_author_ids is not None and focus_paper_ids is not None:
         raise ValueError("Specify at most one of 'focus_author_ids' or 'focus_paper_ids'")
 
-    pa_paper_col, papers_paper_col = resolve_table_cols(
-        paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
+    resolved_pcols = _resolve_active_cols(
+        paper_col,
+        (("paper_authors", paper_authors), ("papers", papers)),
+        default=Cols.PAPER_ID,
     )
+    pa_paper_col = resolved_pcols["paper_authors"]
+    papers_paper_col = resolved_pcols["papers"]
 
     effective_constraint: FocusConstraint | None = focus_constraint
     focus_ids: IdInput | None = None
@@ -392,6 +388,62 @@ def coauthor_net(
     return finalize_output(df, output, inputs=(paper_authors, papers))
 
 
+def _project_ref_net(
+    paper_refs: Frame,
+    *,
+    mode: Literal["cocitation", "cociting"],
+    papers: Frame | None,
+    focus_paper_ids: IdInput | None,
+    focus_constraint: FocusConstraint | None,
+    weighting: ProjectionWeighting,
+    remove_diagonal: bool,
+    max_bridge_degree: int | None,
+    temporal: bool | None,
+    upper_triangle: bool,
+    citing_col: str,
+    cited_col: str,
+    paper_col: ColSpec,
+    year_col: str,
+    citing_year_col: str,
+    output: OutputPath | None,
+) -> pl.DataFrame:
+    """Shared implementation for ``cocitation_net`` and ``cociting_net``."""
+    (papers_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
+    is_temporal = (papers is not None) if temporal is None else temporal
+    years_frame: Frame | None = None
+    resolved_year_col: str | None = None
+    if is_temporal:
+        if papers is not None:
+            years_frame = papers
+            resolved_year_col = year_col
+        elif citing_year_col in _schema_of(paper_refs):
+            resolved_year_col = citing_year_col
+        else:
+            raise ValueError(
+                f"temporal=True requires 'papers' or column '{citing_year_col}' in 'paper_refs'"
+            )
+
+    df = _project_bipartite_df(
+        paper_refs,
+        row_col=cited_col,
+        col_col=citing_col,
+        mode=mode,
+        focus_ids=focus_paper_ids,
+        focus_constraint=focus_constraint,
+        weighting=weighting,
+        remove_diagonal=remove_diagonal,
+        max_bridge_degree=max_bridge_degree,
+        years=years_frame,
+        year_id_col=papers_paper_col if years_frame is not None else None,
+        year_col=resolved_year_col,
+        temporal_by="col",
+        upper_triangle=upper_triangle,
+    )
+    if is_temporal and resolved_year_col is not None and resolved_year_col != year_col:
+        df = df.rename({resolved_year_col: year_col})
+    return finalize_output(df, output, inputs=(paper_refs, papers))
+
+
 def cocitation_net(
     paper_refs: Frame,
     *,
@@ -418,40 +470,24 @@ def cocitation_net(
     Returns columns ``[source, target, weight]`` (static) or
     ``[year, source, target, weight]`` (temporal).
     """
-    (papers_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
-    is_temporal = (papers is not None) if temporal is None else temporal
-    years_frame: Frame | None = None
-    resolved_year_col: str | None = None
-    if is_temporal:
-        if papers is not None:
-            years_frame = papers
-            resolved_year_col = year_col
-        elif citing_year_col in _schema_of(paper_refs):
-            resolved_year_col = citing_year_col
-        else:
-            raise ValueError(
-                f"temporal=True requires 'papers' or column '{citing_year_col}' in 'paper_refs'"
-            )
-
-    df = _project_bipartite_df(
+    return _project_ref_net(
         paper_refs,
-        row_col=cited_col,
-        col_col=citing_col,
         mode="cocitation",
-        focus_ids=focus_paper_ids,
+        papers=papers,
+        focus_paper_ids=focus_paper_ids,
         focus_constraint=focus_constraint,
         weighting=weighting,
         remove_diagonal=remove_diagonal,
         max_bridge_degree=max_bridge_degree,
-        years=years_frame,
-        year_id_col=papers_paper_col if years_frame is not None else None,
-        year_col=resolved_year_col,
-        temporal_by="col",
+        temporal=temporal,
         upper_triangle=upper_triangle,
+        citing_col=citing_col,
+        cited_col=cited_col,
+        paper_col=paper_col,
+        year_col=year_col,
+        citing_year_col=citing_year_col,
+        output=output,
     )
-    if is_temporal and resolved_year_col is not None and resolved_year_col != year_col:
-        df = df.rename({resolved_year_col: year_col})
-    return finalize_output(df, output, inputs=(paper_refs, papers))
 
 
 def cociting_net(
@@ -480,40 +516,24 @@ def cociting_net(
     Returns columns ``[source, target, weight]`` (static) or
     ``[year, source, target, weight]`` (temporal).
     """
-    (papers_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
-    is_temporal = (papers is not None) if temporal is None else temporal
-    years_frame: Frame | None = None
-    resolved_year_col: str | None = None
-    if is_temporal:
-        if papers is not None:
-            years_frame = papers
-            resolved_year_col = year_col
-        elif citing_year_col in _schema_of(paper_refs):
-            resolved_year_col = citing_year_col
-        else:
-            raise ValueError(
-                f"temporal=True requires 'papers' or column '{citing_year_col}' in 'paper_refs'"
-            )
-
-    df = _project_bipartite_df(
+    return _project_ref_net(
         paper_refs,
-        row_col=cited_col,
-        col_col=citing_col,
         mode="cociting",
-        focus_ids=focus_paper_ids,
+        papers=papers,
+        focus_paper_ids=focus_paper_ids,
         focus_constraint=focus_constraint,
         weighting=weighting,
         remove_diagonal=remove_diagonal,
         max_bridge_degree=max_bridge_degree,
-        years=years_frame,
-        year_id_col=papers_paper_col if years_frame is not None else None,
-        year_col=resolved_year_col,
-        temporal_by="col",
+        temporal=temporal,
         upper_triangle=upper_triangle,
+        citing_col=citing_col,
+        cited_col=cited_col,
+        paper_col=paper_col,
+        year_col=year_col,
+        citing_year_col=citing_year_col,
+        output=output,
     )
-    if is_temporal and resolved_year_col is not None and resolved_year_col != year_col:
-        df = df.rename({resolved_year_col: year_col})
-    return finalize_output(df, output, inputs=(paper_refs, papers))
 
 
 def trajectory_net(

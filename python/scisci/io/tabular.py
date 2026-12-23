@@ -10,17 +10,15 @@ straight to disk with an ``output=`` path whose suffix selects the file format.
 
 from __future__ import annotations
 
-import dataclasses
 import glob as _glob
 import gzip
+import importlib
 import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import IO, Any, Literal, TypeAlias, TypeVar, cast
 
 import polars as pl
-import pyarrow as pa
-import pyarrow.dataset as pa_ds
 
 PathLikeStr: TypeAlias = str | os.PathLike[str]
 OutputPath: TypeAlias = str | os.PathLike[str]
@@ -161,20 +159,56 @@ def _scan_files(items: Sequence[PathLikeStr]) -> pl.LazyFrame:
     )
 
 
-def is_table_source(obj: Any) -> bool:
-    """Return ``True`` if ``obj`` is a single table source (as opposed to a list of IDs).
+def _has_mro_class(obj: Any, mod_root: str, names: tuple[str, ...]) -> bool:
+    """Return ``True`` if any class in ``type(obj).__mro__`` matches ``mod_root`` and ``names``."""
+    prefix = f"{mod_root}."
+    return any(
+        (c.__module__ == mod_root or c.__module__.startswith(prefix)) and c.__name__ in names
+        for c in type(obj).__mro__
+    )
 
-    Strings and path-likes are treated as file paths; Python lists, tuples, and sets
-    (including lists of ID strings) and :class:`polars.Series` are *not* table sources.
+
+def _is_pyarrow_dataset(obj: Any) -> bool:
+    """Return ``True`` when ``obj`` is a ``pyarrow.dataset.Dataset`` without importing pyarrow."""
+    return _has_mro_class(obj, "pyarrow", ("Dataset",))
+
+
+def _is_pyarrow_record_batch(obj: Any) -> bool:
+    """Return ``True`` when ``obj`` is a ``pyarrow.RecordBatch`` without importing pyarrow."""
+    return _has_mro_class(obj, "pyarrow", ("RecordBatch",))
+
+
+def _is_pandas_1d(obj: Any) -> bool:
+    """Return ``True`` for ``pandas.Series`` / ``pandas.Index`` (and subclasses) without importing pandas."""
+    return _has_mro_class(obj, "pandas", ("Series", "Index"))
+
+
+def _is_1d_array_like(obj: Any) -> bool:
+    """Return ``True`` for 1-D series/array objects that must not be treated as table sources."""
+    return (
+        isinstance(obj, pl.Series)
+        or _is_pandas_1d(obj)
+        or _has_mro_class(obj, "pyarrow", ("Array", "ChunkedArray"))
+    )
+
+
+def is_table_source(obj: Any) -> bool:
+    """Return ``True`` if ``obj`` is a single table source (as opposed to a list/series of IDs).
+
+    Strings and path-likes are treated as file paths; Python sequences/sets/dicts and
+    1-D series/arrays (``polars.Series``, ``pandas.Series``, ``pandas.Index``,
+    ``pyarrow.Array`` / ``ChunkedArray``) are *not* table sources.
     """
-    if isinstance(obj, (pl.Series, list, tuple, set, frozenset, dict, bytes, bytearray)):
+    if isinstance(obj, (list, tuple, set, frozenset, dict, bytes, bytearray)) or _is_1d_array_like(
+        obj
+    ):
         return False
     if isinstance(obj, (pl.DataFrame, pl.LazyFrame, str, os.PathLike)):
         return True
-    if isinstance(obj, (pa.Table, pa.RecordBatch, pa_ds.Dataset)):
-        return True
     return (
-        type(obj).__module__.startswith("pandas")
+        is_pandas_frame(obj)
+        or _is_pyarrow_dataset(obj)
+        or _is_pyarrow_record_batch(obj)
         or hasattr(obj, "__arrow_c_stream__")
         or hasattr(obj, "__dataframe__")
     )
@@ -187,7 +221,7 @@ def scan_table(source: TableInput) -> pl.LazyFrame:
     ``.csv``/``.txt``, ``.tsv``/``.tab``, ``.ipc``/``.arrow``/``.feather``,
     ``.ndjson``/``.jsonl``; ``.gz`` for the text formats), glob patterns, directories,
     sequences of paths, ``polars.DataFrame``/``LazyFrame``, ``pyarrow.Table``,
-    ``pyarrow.dataset.Dataset``, and pandas / Arrow C stream /
+    ``pyarrow.RecordBatch``, ``pyarrow.dataset.Dataset``, and pandas / Arrow C stream /
     DataFrame-interchange tables.
 
     Raises
@@ -207,29 +241,31 @@ def scan_table(source: TableInput) -> pl.LazyFrame:
         return _scan_files([source])
     if _is_path_sequence(source):
         return _scan_files(source)
-    if isinstance(source, pa.Table):
-        return _arrow_to_lazy(source)
-    if isinstance(source, pa.RecordBatch):
-        return _arrow_to_lazy(pa.Table.from_batches([source]))
-    if isinstance(source, pa_ds.Dataset):
+    if _is_1d_array_like(source):
+        raise TypeError(
+            f"Unsupported table input of type {type(source).__name__!r}. "
+            f"Expected one of: {_SUPPORTED_INPUT_MESSAGE}."
+        )
+    if _is_pyarrow_dataset(source):
         return pl.scan_pyarrow_dataset(source)
-    if type(source).__module__.startswith("pandas"):
+    if is_pandas_frame(source):
         return pl.from_pandas(source).lazy()
-    if hasattr(source, "__arrow_c_stream__") and not isinstance(source, pl.Series):
+    if hasattr(source, "__arrow_c_stream__"):
         return pl.DataFrame(source).lazy()
+    if _is_pyarrow_record_batch(source):
+        out = pl.from_arrow(source)
+        assert isinstance(out, pl.DataFrame)
+        return out.lazy()
     if hasattr(source, "__dataframe__"):
-        return pl.from_dataframe(cast("Any", source)).lazy()
+        try:
+            return pl.from_dataframe(cast("Any", source)).lazy()
+        except TypeError:
+            pai = importlib.import_module("pyarrow.interchange")
+            return pl.DataFrame(pai.from_dataframe(source)).lazy()
     raise TypeError(
         f"Unsupported table input of type {type(source).__name__!r}. "
         f"Expected one of: {_SUPPORTED_INPUT_MESSAGE}."
     )
-
-
-def _arrow_to_lazy(table: pa.Table) -> pl.LazyFrame:
-    out = pl.from_arrow(table)
-    if not isinstance(out, pl.DataFrame):  # pragma: no cover - Table always yields a DataFrame
-        out = out.to_frame()
-    return out.lazy()
 
 
 def read_table(source: TableInput, *, columns: Sequence[str] | None = None) -> pl.DataFrame:
@@ -328,8 +364,7 @@ def _suffixed_output(output: OutputPath, label: str) -> Path:
             return path.with_name(f"{stem}.{label}{ext}")
     supported = sorted({suffix for suffix, _ in _FORMAT_SUFFIXES})
     raise ValueError(
-        f"Cannot infer output format from {os.fspath(output)!r}; supported extensions: "
-        f"{supported}"
+        f"Cannot infer output format from {os.fspath(output)!r}; supported extensions: {supported}"
     )
 
 
@@ -347,11 +382,8 @@ def _frame_components(result: Any) -> list[tuple[str, pl.DataFrame | pl.LazyFram
 
 
 def is_pandas_frame(obj: Any) -> bool:
-    """Return ``True`` when ``obj`` is a ``pandas.DataFrame`` without importing pandas."""
-    cls = type(obj)
-    return (cls.__module__ == "pandas" or cls.__module__.startswith("pandas.")) and (
-        cls.__name__ == "DataFrame"
-    )
+    """Return ``True`` when ``obj`` is a ``pandas.DataFrame`` (or subclass) without importing pandas."""
+    return _has_mro_class(obj, "pandas", ("DataFrame",))
 
 
 def resolve_table_cols(
@@ -415,14 +447,6 @@ def _to_pandas_result(result: T) -> T:
         return cast("T", type(result)(*converted))
     if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], pl.DataFrame):
         return cast("T", (result[0].to_pandas(), result[1]))
-    if dataclasses.is_dataclass(result) and not isinstance(result, type):
-        updates = {
-            f.name: getattr(result, f.name).to_pandas()
-            for f in dataclasses.fields(result)
-            if isinstance(getattr(result, f.name), pl.DataFrame)
-        }
-        if updates:
-            return cast("T", dataclasses.replace(result, **updates))
     return result
 
 
@@ -442,13 +466,10 @@ def finalize_output(
       written data, so lazy callers keep a lazy result.
     - ``(frame, meta)`` tuples: the frame is written, the tuple is returned unchanged (with
       ``frame`` converted to ``pandas.DataFrame`` on pandas input).
-    - ``NamedTuple`` / dataclass results such as
-      :class:`~scisci.author.HotStreakResult` with several frame fields: the first
-      (primary) table is written to ``output`` itself, and each subsequent table is written
-      beside it with its field name inserted before the suffix (for example
-      ``streaks.parquet`` plus ``streaks.streaks.parquet`` for a primary output of
-      ``streaks.parquet``).
-    - Objects exposing a ``summary`` or ``author_summary`` DataFrame.
+    - ``NamedTuple`` results such as :class:`~scisci.author.HotStreakResult` with several
+      frame fields: the first (primary) table is written to ``output`` itself, and each
+      subsequent table is written beside it with its field name inserted before the suffix
+      (for example ``streaks.parquet`` plus ``streaks.streaks.parquet``).
 
     ``output`` is ignored for any other result type.
     """
@@ -469,14 +490,6 @@ def finalize_output(
                 and isinstance(result[0], (pl.DataFrame, pl.LazyFrame))
             ):
                 write_table(result[0], output)
-            else:
-                summary = getattr(result, "summary", None)
-                if isinstance(summary, pl.DataFrame):
-                    write_table(summary, output)
-                else:
-                    author_summary = getattr(result, "author_summary", None)
-                    if isinstance(author_summary, pl.DataFrame):
-                        write_table(author_summary, output)
 
     if (
         inputs

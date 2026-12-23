@@ -8,7 +8,7 @@ paths. Each result is compared against the same call on in-memory Polars frames,
 
 from __future__ import annotations
 
-import json
+import gzip
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -184,9 +184,7 @@ def _write(df: pl.DataFrame, path: Path) -> Path:
     fmt = path.suffix.lstrip(".")
     if fmt in ("csv", "tsv"):
         df = df.with_columns(
-            pl.col(c).map_elements(json.dumps, return_dtype=pl.String)
-            if False
-            else pl.col(c)
+            pl.col(c)
             .list.eval(pl.element().cast(pl.String))
             .list.join(", ")
             .map_elements(lambda s: f"[{s}]", return_dtype=pl.String)
@@ -680,10 +678,9 @@ def test_output_hotstreak_and_career_topics(fmt: str, tmp_path: Path) -> None:
         output=out,
     )
     assert isinstance(hs, scisci.HotStreakResult)
-    written = _read_back(out)
-    candidates = [f for f in hs if isinstance(f, pl.DataFrame) and f.columns == written.columns]
-    assert candidates, written.columns
-    _assert_written(out, candidates[0])
+    _assert_written(out, hs.authors)
+    out_streaks = tmp_path / f"hotstreak.streaks.{fmt}"
+    _assert_written(out_streaks, hs.streaks)
 
     out_t = tmp_path / f"topics.{fmt}"
     topics = scisci.career_topics(
@@ -698,10 +695,9 @@ def test_output_hotstreak_and_career_topics(fmt: str, tmp_path: Path) -> None:
         output=out_t,
     )
     assert isinstance(topics, scisci.CareerTopicsResult)
-    written_t = _read_back(out_t)
-    cands_t = [f for f in topics if isinstance(f, pl.DataFrame) and f.columns == written_t.columns]
-    assert cands_t, written_t.columns
-    _assert_written(out_t, cands_t[0])
+    _assert_written(out_t, topics.papers)
+    out_t_authors = tmp_path / f"topics.authors.{fmt}"
+    _assert_written(out_t_authors, topics.authors)
 
 
 @pytest.mark.parametrize("fmt", FORMATS)
@@ -1078,3 +1074,161 @@ def test_multitable_colspec_different_join_column_names() -> None:
         ),
         exp_cit,
     )
+
+
+# --------------------------------------------------------------------------------------
+# Gzip text formats, directories, path lists, Arrow RecordBatch/Dataset, interchange, 1-D IDs
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("suffix", ["csv.gz", "tsv.gz", "ndjson.gz", "jsonl.gz"])
+def test_gzip_text_read_and_write_roundtrip(suffix: str, tmp_path: Path) -> None:
+    refs = _refs()
+    papers = _papers()
+    refs_gz = tmp_path / f"refs.{suffix}"
+    papers_gz = tmp_path / f"papers.{suffix}"
+    scisci.write_table(refs, refs_gz)
+    scisci.write_table(papers, papers_gz)
+
+    # Confirm actual gzip magic bytes on disk.
+    with refs_gz.open("rb") as fh:
+        assert fh.read(2) == b"\x1f\x8b"
+    with gzip.open(refs_gz, "rb") as fh:
+        assert len(fh.read()) > 0
+
+    out_gz = tmp_path / f"disruption.{suffix}"
+    kw: dict[str, Any] = {**REF_COLS, "paper_col": WORK, "year_col": YEAR}
+    got = scisci.disruption(refs_gz, papers_gz, output=out_gz, **kw)
+    exp = scisci.disruption(refs, papers, **kw)
+    _assert_same(got, exp)
+    _assert_same(scisci.read_table(out_gz), exp)
+
+
+def test_directory_and_path_sequence_inputs(tmp_path: Path) -> None:
+    refs = _refs()
+    refs_dir = tmp_path / "refs_parts"
+    refs_dir.mkdir()
+    part1 = _write(refs.head(8), refs_dir / "part1.parquet")
+    part2 = _write(refs.tail(refs.height - 8), refs_dir / "part2.parquet")
+    # Hidden files and non-data files inside a directory must be ignored cleanly.
+    (refs_dir / ".hidden.parquet").write_bytes(b"ignored")
+    (refs_dir / "README.md").write_text("notes", encoding="utf-8")
+
+    exp = scisci.disruption(refs, _papers(), **REF_COLS, paper_col=WORK, year_col=YEAR)
+    _assert_same(
+        scisci.disruption(refs_dir, _papers(), **REF_COLS, paper_col=WORK, year_col=YEAR),
+        exp,
+    )
+    _assert_same(
+        scisci.disruption([part1, part2], _papers(), **REF_COLS, paper_col=WORK, year_col=YEAR),
+        exp,
+    )
+
+
+def test_pyarrow_record_batch_dataset_and_dataframe_interchange(tmp_path: Path) -> None:
+    pa = pytest.importorskip("pyarrow")
+    pa_ds = pytest.importorskip("pyarrow.dataset")
+
+    edges = _weighted_edges()
+    kw: dict[str, Any] = {"source_col": "from_node", "target_col": "to_node", "weight_col": "w"}
+    exp = networks.centrality(edges, **kw)
+
+    # RecordBatch (non-empty and empty)
+    rb = pa.RecordBatch.from_pydict(edges.to_dict(as_series=False))
+    _assert_same(networks.centrality(rb, **kw), exp)
+    empty_rb = pa.RecordBatch.from_pydict(
+        {
+            "from_node": pa.array([], type=pa.string()),
+            "to_node": pa.array([], type=pa.string()),
+            "w": pa.array([], type=pa.float64()),
+        }
+    )
+    assert networks.centrality(empty_rb, **kw).height == 0
+
+    # pyarrow.dataset.Dataset (both in-memory and Parquet-backed)
+    ds_mem = pa_ds.dataset(pa.table(edges.to_dict(as_series=False)))
+    _assert_same(networks.centrality(ds_mem, **kw), exp)
+    edges_pq = _write(edges, tmp_path / "edges.parquet")
+    ds_disk = pa_ds.dataset(edges_pq, format="parquet")
+    _assert_same(networks.centrality(ds_disk, **kw), exp)
+
+    # Pure Arrow C Stream PyCapsule wrapper (without inheriting from pa.Table / pl.DataFrame)
+    class _ArrowStreamWrapper:
+        def __init__(self, tbl: Any) -> None:
+            self._tbl = tbl
+
+        def __arrow_c_stream__(self, requested_schema: Any = None) -> Any:
+            return self._tbl.__arrow_c_stream__(requested_schema=requested_schema)
+
+    pa_edges = pa.table(edges.to_dict(as_series=False))
+    _assert_same(networks.centrality(_ArrowStreamWrapper(pa_edges), **kw), exp)
+
+    # Pure __dataframe__ interchange object (without __arrow_c_stream__)
+    class _InterchangeWrapper:
+        def __init__(self, tbl: Any) -> None:
+            self._tbl = tbl
+
+        def __dataframe__(self, nan_as_null: bool = False, allow_copy: bool = True) -> Any:
+            return self._tbl.__dataframe__(nan_as_null=nan_as_null, allow_copy=allow_copy)
+
+    _assert_same(networks.centrality(_InterchangeWrapper(pa_edges), **kw), exp)
+
+
+def test_1d_pandas_and_pyarrow_ids_and_node_vectors() -> None:
+    pa = pytest.importorskip("pyarrow")
+    pd = pytest.importorskip("pandas")
+
+    refs = _refs()
+    papers = _papers()
+    kw: dict[str, Any] = {**REF_COLS, "paper_col": WORK, "year_col": YEAR}
+    exp_dis = scisci.disruption(refs, papers, focus_paper_ids=["P5", "P6"], **kw)
+
+    class _CustomSeries(pd.Series):  # type: ignore[type-arg]
+        pass
+
+    for ids in (
+        pd.Series(["P5", None, "P6"]),
+        _CustomSeries(["P5", None, "P6"]),
+        pd.Index(["P5", "P6"]),
+        pd.CategoricalIndex(["P5", "P6"]),
+        pa.array(["P5", None, "P6"]),
+        pa.chunked_array([["P5"], ["P6"]]),
+    ):
+        with pytest.raises(TypeError, match="Unsupported table input"):
+            scisci.scan_table(ids)
+        _assert_same(scisci.disruption(refs, papers, focus_paper_ids=ids, **kw), exp_dis)
+
+    # pd.RangeIndex is also rejected as a table source and works as integer focus IDs
+    int_refs = pl.DataFrame({SRC: [1, 2, 3], DST: [0, 0, 1]})
+    with pytest.raises(TypeError, match="Unsupported table input"):
+        scisci.scan_table(pd.RangeIndex(0, 2))
+    _assert_same(
+        scisci.disruption(int_refs, focus_paper_ids=pd.RangeIndex(0, 2), **REF_COLS),
+        scisci.disruption(int_refs, focus_paper_ids=[0, 1], **REF_COLS),
+    )
+
+    # 1-D pandas/pyarrow series as personalization vector + vectorized table vector alignment
+    edges = _weighted_edges()
+    w_kw: dict[str, Any] = {"source_col": "from_node", "target_col": "to_node", "weight_col": "w"}
+    nodes = ["A", "B", "C", "D", "E", "F", "G", "H"]
+    weights = [2.0, 1.0, 1.0, 3.0, 1.0, 1.0, 1.0, 1.0]
+    exp_pr = networks.centrality(edges, nodes=nodes, personalization=weights, **w_kw)
+    for vec in (
+        pd.Series(weights),
+        _CustomSeries(weights),
+        pa.array(weights),
+        pa.chunked_array([weights[:4], weights[4:]]),
+    ):
+        _assert_same(networks.centrality(edges, nodes=nodes, personalization=vec, **w_kw), exp_pr)
+
+    # Table-backed personalization with duplicate keys (last-wins), nodes=None, and node_col == param_name
+    pers_tbl = pl.DataFrame({"node_id": ["A", "A", "D"], "boost": [99.0, 1.0, 3.0]})
+    pr_tbl = networks.centrality(edges, personalization=pers_tbl, **w_kw)
+    pr_map = networks.centrality(edges, personalization={"A": 1.0, "D": 3.0}, **w_kw)
+    _assert_same(pr_tbl, pr_map)
+
+    pers_same_name = pl.DataFrame({"personalization": ["A", "D"], "boost": [1.0, 3.0]})
+    pr_collide = networks.centrality(
+        edges, personalization=pers_same_name, node_col="personalization", **w_kw
+    )
+    _assert_same(pr_collide.rename({"personalization": "node_id"}), pr_map)

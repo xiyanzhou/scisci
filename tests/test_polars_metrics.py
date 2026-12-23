@@ -184,9 +184,7 @@ class TestHitMetrics(unittest.TestCase):
         self.assertIsNone(by_pf[("P5", "F1")][Cols.NORMALIZED_CITATIONS])
 
         # Every positive-c0 cohort has exact mean c_f == 1.0
-        f1_2020_vals = [
-            by_pf[(pid, "F1")][Cols.NORMALIZED_CITATIONS] for pid in ("P1", "P2", "P3")
-        ]
+        f1_2020_vals = [by_pf[(pid, "F1")][Cols.NORMALIZED_CITATIONS] for pid in ("P1", "P2", "P3")]
         self.assertAlmostEqual(sum(f1_2020_vals) / len(f1_2020_vals), 1.0)
 
         # multi_field="mean" averages P1 across F1 (2.5) and F2 (10/7)
@@ -207,12 +205,8 @@ class TestHitMetrics(unittest.TestCase):
         self.assertAlmostEqual(global_df["c0"][0], 16.0 / 5.0)
 
         # Custom column overrides
-        custom = papers.rename(
-            {Cols.PAPER_ID: "pid", Cols.YEAR: "yr", Cols.CITED_BY_COUNT: "c5"}
-        )
-        custom_out = normalized_citations(
-            custom, citation_col="c5", paper_col="pid", year_col="yr"
-        )
+        custom = papers.rename({Cols.PAPER_ID: "pid", Cols.YEAR: "yr", Cols.CITED_BY_COUNT: "c5"})
+        custom_out = normalized_citations(custom, citation_col="c5", paper_col="pid", year_col="yr")
         self.assertIn("pid", custom_out.columns)
         self.assertIn("c5", custom_out.columns)
 
@@ -373,12 +367,8 @@ class TestHitMetrics(unittest.TestCase):
         )
 
         self.assertTrue(any_inc.filter(pl.col(Cols.PAPER_ID) == "W1")["hit_20pct"][0])
-        self.assertAlmostEqual(
-            mean_inc.filter(pl.col(Cols.PAPER_ID) == "W1")["hit_20pct"][0], 0.5
-        )
-        self.assertAlmostEqual(
-            any_frac.filter(pl.col(Cols.PAPER_ID) == "W1")["hit_20pct"][0], 0.5
-        )
+        self.assertAlmostEqual(mean_inc.filter(pl.col(Cols.PAPER_ID) == "W1")["hit_20pct"][0], 0.5)
+        self.assertAlmostEqual(any_frac.filter(pl.col(Cols.PAPER_ID) == "W1")["hit_20pct"][0], 0.5)
         self.assertAlmostEqual(
             mean_frac.filter(pl.col(Cols.PAPER_ID) == "W1")["hit_20pct"][0], 0.25
         )
@@ -421,9 +411,7 @@ class TestHitMetrics(unittest.TestCase):
         self.assertIsNone(by_a["A3"]["mncs"])
 
         # Fractional credit: w(A1,P1)=0.5, w(A1,P2)=1.0 => pub_count=1.5
-        frac_df = group_impact_summary(
-            papers_metrics, paper_authors, fractional_credit=True
-        )
+        frac_df = group_impact_summary(papers_metrics, paper_authors, fractional_credit=True)
         f_by_a = {r[Cols.AUTHOR_ID]: r for r in frac_df.to_dicts()}
         self.assertAlmostEqual(f_by_a["A1"]["pub_count"], 1.5)
         self.assertAlmostEqual(f_by_a["A1"]["mncs"], (0.5 * 3.0 + 1.0 * 1.0) / 1.5)
@@ -658,14 +646,28 @@ class TestReferenceAgeMetrics(unittest.TestCase):
         refs = pl.DataFrame(
             {
                 Cols.CITING_PAPER_ID: [
-                    "P1", "P1", "P1", "P1", "P1", "P1", "P1",
-                    "P_OLD", "P_OLD",
+                    "P1",
+                    "P1",
+                    "P1",
+                    "P1",
+                    "P1",
+                    "P1",
+                    "P1",
+                    "P_OLD",
+                    "P_OLD",
                     "P2",
                     "P3",
                 ],
                 Cols.CITED_PAPER_ID: [
-                    "R0", "R1", "R2", "R2", "R3", "R4", "P1",
-                    "R3", "R4",
+                    "R0",
+                    "R1",
+                    "R2",
+                    "R2",
+                    "R3",
+                    "R4",
+                    "P1",
+                    "R3",
+                    "R4",
                     "R2",
                     "R0",
                 ],
@@ -922,14 +924,25 @@ class TestTeamMetrics(unittest.TestCase):
         p5_row = no_solo.filter(pl.col(Cols.PAPER_ID) == "P5").to_dicts()[0]
         self.assertIsNone(p5_row["pi_status"])
 
-        # Missing author_position keeps team veteran indicators valid while pi_status is None
-        no_pos = chaperone_status(
-            pa.drop(Cols.AUTHOR_POSITION), papers, paper_sources=paper_sources, level="paper"
+        # Missing author_position or explicit position_col=None disables role lookup
+        for label, tbl_in, kw_extra in (
+            ("dropped", pa.drop(Cols.AUTHOR_POSITION), {}),
+            ("position_col=None", pa, {"position_col": None}),
+        ):
+            with self.subTest(case=label):
+                no_pos = chaperone_status(
+                    tbl_in, papers, paper_sources=paper_sources, level="paper", **kw_extra
+                )
+                np_map = {r[Cols.PAPER_ID]: r for r in no_pos.to_dicts()}
+                self.assertIsNone(np_map["P2"]["pi_status"])
+                self.assertTrue(np_map["P2"]["has_venue_veteran"])
+                self.assertTrue(np_map["P2"]["has_chaperone"])
+
+        no_pos_author = chaperone_status(
+            pa, papers, paper_sources=paper_sources, level="author", position_col=None
         )
-        np_map = {r[Cols.PAPER_ID]: r for r in no_pos.to_dicts()}
-        self.assertIsNone(np_map["P2"]["pi_status"])
-        self.assertTrue(np_map["P2"]["has_venue_veteran"])
-        self.assertTrue(np_map["P2"]["has_chaperone"])
+        self.assertTrue(no_pos_author["is_senior"].is_null().all())
+        self.assertTrue(no_pos_author["status"].is_null().all())
 
         # strict_prior_year=False allows a second same-year paper to see the first
         same_yr_p = pl.DataFrame(
@@ -956,15 +969,27 @@ class TestReachMetrics(unittest.TestCase):
         refs = pl.DataFrame(
             {
                 Cols.CITING_PAPER_ID: [
-                    "P0", "P0", "P0",
-                    "C1", "C2", "C3", "C4",
-                    "P_nofield", "P_nofield",
+                    "P0",
+                    "P0",
+                    "P0",
+                    "C1",
+                    "C2",
+                    "C3",
+                    "C4",
+                    "P_nofield",
+                    "P_nofield",
                     "P_single",
                 ],
                 Cols.CITED_PAPER_ID: [
-                    "R1", "R2", "R3",
-                    "P0", "P0", "P0", "P0",
-                    "R1", "R2",
+                    "R1",
+                    "R2",
+                    "R3",
+                    "P0",
+                    "P0",
+                    "P0",
+                    "P0",
+                    "R1",
+                    "R2",
                     "R1",
                 ],
             }
@@ -977,7 +1002,18 @@ class TestReachMetrics(unittest.TestCase):
         )
         papers = pl.DataFrame(
             {
-                Cols.PAPER_ID: ["P0", "R1", "R2", "R3", "C1", "C2", "C3", "C4", "P_nofield", "P_single"],
+                Cols.PAPER_ID: [
+                    "P0",
+                    "R1",
+                    "R2",
+                    "R3",
+                    "C1",
+                    "C2",
+                    "C3",
+                    "C4",
+                    "P_nofield",
+                    "P_single",
+                ],
                 Cols.YEAR: [2015, 2010, 2012, 2014, 2016, 2017, 2018, 2022, 2015, 2015],
             }
         )
@@ -1085,8 +1121,16 @@ class TestJournalMetrics(unittest.TestCase):
                 Cols.YEAR: [2017, 2017, 2019, 2019, 2020, 2020, 2020, 2020, 2020, 2020],
                 Cols.SOURCE_ID: ["J1", "J1", "J1", "J1", "J1", "J2", "J2", "J2", "J2", "J2"],
                 Cols.DOC_TYPE: [
-                    "article", "article", "article", "editorial", "article",
-                    "article", "article", "article", "article", "article",
+                    "article",
+                    "article",
+                    "article",
+                    "editorial",
+                    "article",
+                    "article",
+                    "article",
+                    "article",
+                    "article",
+                    "article",
                 ],
             }
         )
@@ -1107,7 +1151,9 @@ class TestJournalMetrics(unittest.TestCase):
             abs_tol=1e-12,
         )
         p_map = dict(
-            zip(prod_df[Cols.SOURCE_ID].to_list(), prod_df[Cols.PRODUCTIVITY].to_list(), strict=True)
+            zip(
+                prod_df[Cols.SOURCE_ID].to_list(), prod_df[Cols.PRODUCTIVITY].to_list(), strict=True
+            )
         )
         self.assertEqual(p_map, {"J1": 5, "J2": 5})
 
@@ -1133,7 +1179,9 @@ class TestJournalMetrics(unittest.TestCase):
         jif2_sep = journal_impact_factor(
             papers.drop(Cols.SOURCE_ID), refs, paper_sources=ps_sep, window=2
         )
-        _assert_lazy_eager_equal(self, jif2_df, jif2_sep.lazy(), sort_by=[Cols.SOURCE_ID, Cols.YEAR])
+        _assert_lazy_eager_equal(
+            self, jif2_df, jif2_sep.lazy(), sort_by=[Cols.SOURCE_ID, Cols.YEAR]
+        )
 
         # For J1 in 2020: window [2018, 2019] has 2 pubs (A3, E1) and 3 cites -> JIF=1.5
         j1_2020 = jif2_df.filter(
@@ -1224,9 +1272,9 @@ class TestJournalMetrics(unittest.TestCase):
             _assert_lazy_eager_equal(self, df, lf, sort_by=Cols.PAPER_ID)
 
             # Benchmark cohort 2020 median RCR == 1.0 EXACTLY after post-fit calibration!
-            med_rcr_2020 = df.filter(
-                (pl.col(Cols.YEAR) == 2020) & pl.col("rcr").is_not_null()
-            )["rcr"].median()
+            med_rcr_2020 = df.filter((pl.col(Cols.YEAR) == 2020) & pl.col("rcr").is_not_null())[
+                "rcr"
+            ].median()
             self.assertAlmostEqual(med_rcr_2020, 1.0, places=9, msg=f"failed for mode={mode}")
 
             by_id = {r[Cols.PAPER_ID]: r for r in df.to_dicts()}
@@ -1247,9 +1295,7 @@ class TestJournalMetrics(unittest.TestCase):
             self.assertIsNone(by_id["P_NOFCR"]["rcr"])
 
         # fallback_own_jcr=True populates P_NOFCR from jcr2=5.0
-        fb = compute_rcr_from_fcr(
-            papers, fcr_tbl, evaluation_year=2024, fallback_own_jcr=True
-        )
+        fb = compute_rcr_from_fcr(papers, fcr_tbl, evaluation_year=2024, fallback_own_jcr=True)
         p_nofcr = fb.filter(pl.col(Cols.PAPER_ID) == "P_NOFCR").to_dicts()[0]
         self.assertAlmostEqual(p_nofcr["fcr"], 5.0)
         self.assertIsNotNone(p_nofcr["rcr"])
@@ -1262,6 +1308,130 @@ class TestJournalMetrics(unittest.TestCase):
         )
         sub_med = sub_df.filter(pl.col(Cols.PAPER_ID).is_in(subset))["rcr"].median()
         self.assertAlmostEqual(sub_med, 1.0, places=9)
+
+        # Default jcr_col="jcr" falls back to "jcr2" when fallback_own_jcr=True
+        fb_default = rcr(papers, fcr=fcr_tbl, eval_year=2024, fallback_own_jcr=True)
+        p_nofcr_def = fb_default.filter(pl.col(Cols.PAPER_ID) == "P_NOFCR").to_dicts()[0]
+        self.assertAlmostEqual(p_nofcr_def["fcr"], 5.0)
+        self.assertIsNotNone(p_nofcr_def["rcr"])
+
+        # benchmark_col works with precomputed fcr and computed acr (no precomputed acr column)
+        papers_bm = papers.with_columns(pl.col(Cols.PAPER_ID).is_in(subset).alias("is_bench"))
+        bm_df = rcr(papers_bm, fcr=fcr_tbl, eval_year=2024, benchmark_col="is_bench")
+        self.assertEqual(bm_df.columns, [Cols.PAPER_ID, Cols.YEAR, "acr", "fcr", "ecr", "rcr"])
+        bm_med = bm_df.filter(pl.col(Cols.PAPER_ID).is_in(subset))["rcr"].median()
+        self.assertAlmostEqual(bm_med, 1.0, places=9)
+
+    def test_rcr_unified_rust_parity_and_deduplication(self) -> None:
+        # Skewed non-collinear data where exact 1D L1 differs from 2-half slope,
+        # and n=10 with num_bins=20 tests k = min(num_bins, n // 2) + non-positive ECR nulling.
+        p_skew = pl.DataFrame(
+            {
+                Cols.PAPER_ID: [f"P{i}" for i in range(10)],
+                Cols.YEAR: [2020] * 10,
+                "citation_count": [4, 20, 4, 24, 12, 8, 40, 12, 80, 32],
+                "acr": [1.0, 5.0, 1.0, 6.0, 3.0, 2.0, 10.0, 3.0, 20.0, 8.0],
+                "fcr": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
+            }
+        )
+        for reg in ("ols", "binned_median_ols", "quantile_median"):
+            from_cites = rcr(
+                p_skew.drop("acr"),
+                eval_year=2024,
+                regression=reg,  # type: ignore[arg-type]
+                num_bins=20,
+                calibrate_median=False,
+            )
+            from_acr = rcr(
+                p_skew,
+                eval_year=2024,
+                regression=reg,  # type: ignore[arg-type]
+                num_bins=20,
+                calibrate_median=False,
+            )
+            self.assertEqual(
+                from_cites.columns, [Cols.PAPER_ID, Cols.YEAR, "acr", "fcr", "ecr", "rcr"]
+            )
+            assert_frame_equal(
+                from_cites.sort(Cols.PAPER_ID),
+                from_acr.sort(Cols.PAPER_ID),
+                rel_tol=1e-12,
+                abs_tol=1e-12,
+            )
+
+        # Duplicate paper_ids are deduplicated cleanly (keep="last") before Rust regression.
+        dup_papers = pl.concat([p_skew, p_skew.head(2)], how="vertical")
+        dedup_res = rcr(dup_papers, eval_year=2024, regression="ols")
+        self.assertEqual(dedup_res.height, 10)
+
+        # End-to-end 2-hop FCR + RCR also includes year_col in output schema.
+        refs = pl.DataFrame({Cols.CITING_PAPER_ID: ["C1", "C1"], Cols.CITED_PAPER_ID: ["P0", "P1"]})
+        jcr = pl.DataFrame({Cols.PAPER_ID: ["P0", "P1", "C1"], "jcr": [2.0, 4.0, 1.0]})
+        e2e_p = pl.DataFrame(
+            {
+                Cols.PAPER_ID: ["P0", "P1", "C1"],
+                Cols.YEAR: [2018, 2018, 2020],
+                "citation_count": [10, 20, 0],
+            }
+        )
+        e2e = rcr(e2e_p, refs, jcr, eval_year=2024)
+        self.assertEqual(e2e.columns, [Cols.PAPER_ID, Cols.YEAR, "acr", "fcr", "ecr", "rcr"])
+
+    def test_colspec_uzzi_aliases_and_single_table_tuple(self) -> None:
+        # novelty(method="uzzi") accepts both "paper_items" and "paper_sources" dict keys
+        papers = pl.DataFrame({"id": ["P1", "P2", "R1", "R2"], Cols.YEAR: [2020, 2020, 2018, 2018]})
+        ps = pl.DataFrame({"pid": ["R1", "R2"], Cols.SOURCE_ID: ["J1", "J2"]})
+        refs = pl.DataFrame(
+            {
+                Cols.CITING_PAPER_ID: ["P1", "P1", "P2", "P2"],
+                Cols.CITED_PAPER_ID: ["R1", "R2", "R1", "R2"],
+            }
+        )
+        res_items = scisci.novelty(
+            refs,
+            papers,
+            ps,
+            method="uzzi",
+            n_samples=5,
+            seed=1,
+            paper_col={"papers": "id", "paper_items": "pid"},
+        )
+        res_sources = scisci.novelty(
+            refs,
+            papers,
+            ps,
+            method="uzzi",
+            n_samples=5,
+            seed=1,
+            paper_col={"papers": "id", "paper_sources": "pid"},
+        )
+        assert_frame_equal(res_items, res_sources)
+
+        # 1-tuple paper_col works when optional papers table is omitted
+        pa = pl.DataFrame(
+            {
+                "pid": ["P0", "P1", "P2", "P3"],
+                Cols.AUTHOR_ID: ["A1", "A1", "A1", "A2"],
+                Cols.YEAR: [2018, 2019, 2020, 2020],
+            }
+        )
+        co = scisci.coauthor_net(
+            pl.DataFrame({"pid": ["P0", "P0"], Cols.AUTHOR_ID: ["A1", "A2"]}),
+            paper_col=("pid",),
+        )
+        self.assertEqual(co.height, 2)
+        ct = scisci.career_topics(
+            pa,
+            pl.DataFrame(
+                {
+                    Cols.CITING_PAPER_ID: ["P0", "P1", "P2"],
+                    Cols.CITED_PAPER_ID: ["R0", "R0", "R0"],
+                }
+            ),
+            paper_col=("pid",),
+            seed=1,
+        )
+        self.assertEqual(ct.papers.columns[1], "pid")
 
 
 class TestAuthorMetrics(unittest.TestCase):
@@ -1346,9 +1516,7 @@ class TestAuthorMetrics(unittest.TestCase):
         self.assertAlmostEqual(tff_map["A2"]["field_weight"], 1.0 / 3.0)
 
         # Integer field_id tie-breaking picks smallest integer deterministically
-        pf_int = pl.DataFrame(
-            {Cols.PAPER_ID: ["P4", "P4", "P4"], Cols.FIELD_ID: [30, 10, 20]}
-        )
+        pf_int = pl.DataFrame({Cols.PAPER_ID: ["P4", "P4", "P4"], Cols.FIELD_ID: [30, 10, 20]})
         tf_int = author_top_field(pa, pf_int)
         self.assertEqual(tf_int.filter(pl.col(Cols.AUTHOR_ID) == "A2")[Cols.FIELD_ID][0], 10)
 
@@ -1392,25 +1560,76 @@ class TestEmptyFramesMixedLazinessAndValidation(unittest.TestCase):
         )
 
         calls = [
-            (normalized_citations(empty_papers, paper_fields=empty_pf), normalized_citations(empty_papers.lazy(), paper_fields=empty_pf.lazy())),
-            (citation_percentile(empty_papers, paper_fields=empty_pf), citation_percentile(empty_papers.lazy(), paper_fields=empty_pf.lazy())),
-            (hit_papers(empty_papers, paper_fields=empty_pf, method="fractional"), hit_papers(empty_papers.lazy(), paper_fields=empty_pf.lazy(), method="fractional")),
-            (group_impact_summary(empty_metrics, empty_pa), group_impact_summary(empty_metrics.lazy(), empty_pa.lazy())),
-            (career_hit_timing(empty_pa, empty_papers, hit_col="is_hit"), career_hit_timing(empty_pa.lazy(), empty_papers.lazy(), hit_col="is_hit")),
-            (career_hit_events(empty_pa, empty_papers, hit_col="is_hit"), career_hit_events(empty_pa.lazy(), empty_papers.lazy(), hit_col="is_hit")),
-            (citation_rank(empty_papers, normalized=True), citation_rank(empty_papers.lazy(), normalized=True)),
-            (reference_age_stats(empty_refs, empty_papers), reference_age_stats(empty_refs.lazy(), empty_papers.lazy())),
-            (team_career_age(empty_pa, empty_papers), team_career_age(empty_pa.lazy(), empty_papers.lazy())),
-            (collaboration_scope(empty_pa, empty_aff), collaboration_scope(empty_pa.lazy(), empty_aff.lazy())),
-            (chaperone_status(empty_pa, empty_papers), chaperone_status(empty_pa.lazy(), empty_papers.lazy())),
-            (field_diversity(empty_refs, empty_pf, direction="citations"), field_diversity(empty_refs.lazy(), empty_pf.lazy(), direction="citations")),
-            (journal_yearly_productivity(empty_papers), journal_yearly_productivity(empty_papers.lazy())),
-            (journal_impact_factor(empty_papers, empty_refs), journal_impact_factor(empty_papers.lazy(), empty_refs.lazy())),
+            (
+                normalized_citations(empty_papers, paper_fields=empty_pf),
+                normalized_citations(empty_papers.lazy(), paper_fields=empty_pf.lazy()),
+            ),
+            (
+                citation_percentile(empty_papers, paper_fields=empty_pf),
+                citation_percentile(empty_papers.lazy(), paper_fields=empty_pf.lazy()),
+            ),
+            (
+                hit_papers(empty_papers, paper_fields=empty_pf, method="fractional"),
+                hit_papers(empty_papers.lazy(), paper_fields=empty_pf.lazy(), method="fractional"),
+            ),
+            (
+                group_impact_summary(empty_metrics, empty_pa),
+                group_impact_summary(empty_metrics.lazy(), empty_pa.lazy()),
+            ),
+            (
+                career_hit_timing(empty_pa, empty_papers, hit_col="is_hit"),
+                career_hit_timing(empty_pa.lazy(), empty_papers.lazy(), hit_col="is_hit"),
+            ),
+            (
+                career_hit_events(empty_pa, empty_papers, hit_col="is_hit"),
+                career_hit_events(empty_pa.lazy(), empty_papers.lazy(), hit_col="is_hit"),
+            ),
+            (
+                citation_rank(empty_papers, normalized=True),
+                citation_rank(empty_papers.lazy(), normalized=True),
+            ),
+            (
+                reference_age_stats(empty_refs, empty_papers),
+                reference_age_stats(empty_refs.lazy(), empty_papers.lazy()),
+            ),
+            (
+                team_career_age(empty_pa, empty_papers),
+                team_career_age(empty_pa.lazy(), empty_papers.lazy()),
+            ),
+            (
+                collaboration_scope(empty_pa, empty_aff),
+                collaboration_scope(empty_pa.lazy(), empty_aff.lazy()),
+            ),
+            (
+                chaperone_status(empty_pa, empty_papers),
+                chaperone_status(empty_pa.lazy(), empty_papers.lazy()),
+            ),
+            (
+                field_diversity(empty_refs, empty_pf, direction="citations"),
+                field_diversity(empty_refs.lazy(), empty_pf.lazy(), direction="citations"),
+            ),
+            (
+                journal_yearly_productivity(empty_papers),
+                journal_yearly_productivity(empty_papers.lazy()),
+            ),
+            (
+                journal_impact_factor(empty_papers, empty_refs),
+                journal_impact_factor(empty_papers.lazy(), empty_refs.lazy()),
+            ),
             (compute_rcr_from_fcr(empty_papers), compute_rcr_from_fcr(empty_papers.lazy())),
             (author_productivity(empty_pa), author_productivity(empty_pa.lazy())),
-            (author_yearly_productivity(empty_pa, empty_papers), author_yearly_productivity(empty_pa.lazy(), empty_papers.lazy())),
-            (author_career_span(empty_pa, empty_papers), author_career_span(empty_pa.lazy(), empty_papers.lazy())),
-            (author_top_field(empty_pa, empty_pf), author_top_field(empty_pa.lazy(), empty_pf.lazy())),
+            (
+                author_yearly_productivity(empty_pa, empty_papers),
+                author_yearly_productivity(empty_pa.lazy(), empty_papers.lazy()),
+            ),
+            (
+                author_career_span(empty_pa, empty_papers),
+                author_career_span(empty_pa.lazy(), empty_papers.lazy()),
+            ),
+            (
+                author_top_field(empty_pa, empty_pf),
+                author_top_field(empty_pa.lazy(), empty_pf.lazy()),
+            ),
         ]
         for eager, lazy in calls:
             self.assertIsInstance(eager, pl.DataFrame)

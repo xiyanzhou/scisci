@@ -122,9 +122,7 @@ class TestArrowBridgeContract(unittest.TestCase):
         with self.assertRaises(ValueError):
             _core.connected_components(pl.Series(["A", None]), pl.Series(["B", "C"]))
         with self.assertRaises(ValueError):
-            _core.connected_components(
-                pl.Series(["A"]), pl.Series([1], dtype=pl.Int64)
-            )
+            _core.connected_components(pl.Series(["A"]), pl.Series([1], dtype=pl.Int64))
         with self.assertRaises(ValueError):
             _core.connected_components(pl.Series(["A"]), pl.Series(["B"]), mode="invalid")
         with self.assertRaises(ValueError):
@@ -170,7 +168,9 @@ class TestArrowBridgeContract(unittest.TestCase):
             node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)
         }
         runtime_funcs = {
-            name for name in dir(_core) if not name.startswith("_") and callable(getattr(_core, name))
+            name
+            for name in dir(_core)
+            if not name.startswith("_") and callable(getattr(_core, name))
         }
         self.assertEqual(set(stub_funcs.keys()), runtime_funcs)
 
@@ -181,12 +181,11 @@ class TestArrowBridgeContract(unittest.TestCase):
             rt_pos = [
                 p.name
                 for p in sig.parameters.values()
-                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                if p.kind
+                in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
             ]
             rt_kwonly = [
-                p.name
-                for p in sig.parameters.values()
-                if p.kind == inspect.Parameter.KEYWORD_ONLY
+                p.name for p in sig.parameters.values() if p.kind == inspect.Parameter.KEYWORD_ONLY
             ]
             self.assertEqual(stub_pos, rt_pos, f"positional params mismatch for {name}")
             self.assertEqual(stub_kwonly, rt_kwonly, f"kw-only params mismatch for {name}")
@@ -348,9 +347,7 @@ class TestGraphBindings(unittest.TestCase):
 
         # Empty input
         empty = pl.DataFrame(
-            _core.citation_subgraph(
-                pl.Series([], dtype=pl.Int64), pl.Series([], dtype=pl.Int64)
-            )
+            _core.citation_subgraph(pl.Series([], dtype=pl.Int64), pl.Series([], dtype=pl.Int64))
         )
         self.assertEqual(empty.height, 0)
 
@@ -391,9 +388,7 @@ class TestGraphBindings(unittest.TestCase):
             _core.threshold_network(src, dst, w, threshold=5.0, inclusive=False)
         )
         self.assertEqual(th_strict.height, 4)
-        th_inc = pl.DataFrame(
-            _core.threshold_network(src, dst, w, threshold=5.0, inclusive=True)
-        )
+        th_inc = pl.DataFrame(_core.threshold_network(src, dst, w, threshold=5.0, inclusive=True))
         self.assertEqual(th_inc.height, 8)
 
     def test_pagerank_eigenvector_components_and_louvain(self) -> None:
@@ -431,7 +426,9 @@ class TestGraphBindings(unittest.TestCase):
         c_src = pl.Series(["N0", "N1", "N2", "N2"])
         c_dst = pl.Series(["N1", "N2", "N0", "N3"])
         c_nodes = pl.Series(["N0", "N1", "N2", "N3", "N4"])
-        cc_w_tbl, cc_w_meta = _core.connected_components(c_src, c_dst, node_ids=c_nodes, mode="weak")
+        cc_w_tbl, cc_w_meta = _core.connected_components(
+            c_src, c_dst, node_ids=c_nodes, mode="weak"
+        )
         self.assertEqual(cc_w_meta["num_components"], 2)
         self.assertEqual(pl.DataFrame(cc_w_tbl).height, 5)
 
@@ -492,9 +489,7 @@ class TestGraphBindings(unittest.TestCase):
         self.assertIsNone(sh_rows["N3"]["efficiency"])
 
         # Clustering coefficient (zero_if_lt2=False gives null for isolated node N3)
-        cl_tbl, cl_meta = _core.clustering_coefficient(
-            src, dst, node_ids=nodes, zero_if_lt2=False
-        )
+        cl_tbl, cl_meta = _core.clustering_coefficient(src, dst, node_ids=nodes, zero_if_lt2=False)
         cl_df = pl.DataFrame(cl_tbl)
         _assert_no_nan_floats(cl_df)
         cl_rows = {r["node_id"]: r for r in cl_df.to_dicts()}
@@ -511,9 +506,7 @@ class TestGraphBindings(unittest.TestCase):
         kc_nodes = pl.Series([0, 1, 2, 3, 4, 5], dtype=pl.Int64)
         kc_tbl, kc_meta = _core.k_core_decomposition(kc_src, kc_dst, node_ids=kc_nodes)
         kc_df = pl.DataFrame(kc_tbl)
-        kc_map = dict(
-            zip(kc_df["node_id"].to_list(), kc_df["core_number"].to_list(), strict=True)
-        )
+        kc_map = dict(zip(kc_df["node_id"].to_list(), kc_df["core_number"].to_list(), strict=True))
         self.assertEqual(kc_meta["max_core"], 3)
         self.assertEqual(kc_map, {0: 3, 1: 3, 2: 3, 3: 3, 4: 1, 5: 0})
 
@@ -659,9 +652,7 @@ class TestMetricsBindings(unittest.TestCase):
         self.assertEqual((df_cd5["ni"][0], df_cd5["nj"][0], df_cd5["nk"][0]), (1, 1, 1))
 
         # Standalone disruption_nok parity
-        nok = pl.DataFrame(
-            _core.disruption_nok(citing, cited, focus_paper_ids=pl.Series(["P0"]))
-        )
+        nok = pl.DataFrame(_core.disruption_nok(citing, cited, focus_paper_ids=pl.Series(["P0"])))
         self.assertAlmostEqual(nok["di_nok"][0], rows["P0"]["di_nok"], places=12)
         self.assertEqual((nok["ni"][0], nok["nj"][0]), (1, 2))
 
@@ -704,9 +695,7 @@ class TestMetricsBindings(unittest.TestCase):
         self.assertIsNone(nov1["atyp_10pct_z"][2])  # P5 has only 1 reference
 
         # Lee 2015 analytical_commonness
-        comm = pl.DataFrame(
-            _core.analytical_commonness(cp, cy, cj, baseline="paper_marginal")
-        )
+        comm = pl.DataFrame(_core.analytical_commonness(cp, cy, cj, baseline="paper_marginal"))
         _assert_no_nan_floats(comm)
         comm_rows = {r["paper_id"]: r for r in comm.to_dicts()}
         self.assertIsNotNone(comm_rows["P1"]["commonness_median"])
@@ -813,16 +802,12 @@ class TestMetricsBindings(unittest.TestCase):
         self.assertAlmostEqual(fcs_map[("F_B", "F_B")], 1.0, places=12)
 
         fcs_t = pl.DataFrame(
-            _core.field_citation_share(
-                pf_p, pf_f, citing, cited, paper_ids=p_ids, pub_years=p_yrs
-            )
+            _core.field_citation_share(pf_p, pf_f, citing, cited, paper_ids=p_ids, pub_years=p_yrs)
         )
         self.assertEqual(fcs_t["year"].unique().to_list(), [2021])
 
         # Field citation strength (static & temporal)
-        fcst = pl.DataFrame(
-            _core.field_citation_strength(pf_p, pf_f, citing, cited, p_ids, p_yrs)
-        )
+        fcst = pl.DataFrame(_core.field_citation_strength(pf_p, pf_f, citing, cited, p_ids, p_yrs))
         self.assertEqual(fcst.columns, ["source_field_id", "target_field_id", "strength"])
         self.assertGreater(fcst.height, 0)
 
@@ -947,20 +932,38 @@ class TestMetricsBindings(unittest.TestCase):
         ct_pa_p = pl.Series(["P0", "P1", "P2", "P3", "P4", "P5"])
         ct_citing = pl.Series(
             [
-                "P0", "P1", "P2",  # Cluster 0 shares R0
-                "P0", "P1", "P2",  # Cluster 0 shares R1
-                "P3", "P4", "P5",  # Cluster 1 shares R2
-                "P3", "P4", "P5",  # Cluster 1 shares R3
-                "P2", "P3",        # Single weak bridge R_B
+                "P0",
+                "P1",
+                "P2",  # Cluster 0 shares R0
+                "P0",
+                "P1",
+                "P2",  # Cluster 0 shares R1
+                "P3",
+                "P4",
+                "P5",  # Cluster 1 shares R2
+                "P3",
+                "P4",
+                "P5",  # Cluster 1 shares R3
+                "P2",
+                "P3",  # Single weak bridge R_B
             ]
         )
         ct_cited = pl.Series(
             [
-                "R0", "R0", "R0",
-                "R1", "R1", "R1",
-                "R2", "R2", "R2",
-                "R3", "R3", "R3",
-                "R_B", "R_B",
+                "R0",
+                "R0",
+                "R0",
+                "R1",
+                "R1",
+                "R1",
+                "R2",
+                "R2",
+                "R2",
+                "R3",
+                "R3",
+                "R3",
+                "R_B",
+                "R_B",
             ]
         )
         ct_pids = pl.Series(["P0", "P1", "P2", "P3", "P4", "P5"])
@@ -1016,9 +1019,7 @@ class TestMetricsBindings(unittest.TestCase):
         expected_q = (10 * 8 * 5 * 4 * 3) ** (1.0 / 5.0)
         self.assertAlmostEqual(q_map["A1"], expected_q, places=10)
         self.assertIsNone(q_map["A2"])
-        self.assertIsNone(
-            dict(zip(q_fixed["entity_id"], q_fixed["q_factor"], strict=True))["A2"]
-        )
+        self.assertIsNone(dict(zip(q_fixed["entity_id"], q_fixed["q_factor"], strict=True))["A2"])
 
     def test_career_hotstreak_and_productivity_trajectory(self) -> None:
         # Author A1: clear elevated hot streak in middle of 20-paper career
@@ -1122,7 +1123,12 @@ class TestMetricsBindings(unittest.TestCase):
 
         fcr_f = pl.DataFrame(
             _core.field_citation_rate(
-                citing, cited, jcr_p, jcr_v, focus_paper_ids=pl.Series(["P0"]), weighting="frequency"
+                citing,
+                cited,
+                jcr_p,
+                jcr_v,
+                focus_paper_ids=pl.Series(["P0"]),
+                weighting="frequency",
             )
         )
         self.assertAlmostEqual(fcr_f["fcr"][0], 16.0 / 3.0, places=12)
@@ -1476,9 +1482,7 @@ class TestMetricsBindings(unittest.TestCase):
             )
         )
         self.assertEqual(h_i["entity_id"].dtype, pl.Int64)
-        self.assertEqual(
-            dict(zip(h_i["entity_id"], h_i["h_index"], strict=True)), {10: 2, 20: 1}
-        )
+        self.assertEqual(dict(zip(h_i["entity_id"], h_i["h_index"], strict=True)), {10: 2, 20: 1})
 
     def test_empty_inputs_across_metrics(self) -> None:
         es = pl.Series([], dtype=pl.String)
@@ -1526,9 +1530,7 @@ class TestMetricsBindings(unittest.TestCase):
         self.assertEqual(
             pl.DataFrame(_core.article_citation_rate(es, eu, ey, eval_year=2025)).height, 0
         )
-        self.assertEqual(
-            pl.DataFrame(_core.relative_citation_ratio(es, ef, ef, ey)).height, 0
-        )
+        self.assertEqual(pl.DataFrame(_core.relative_citation_ratio(es, ef, ef, ey)).height, 0)
         self.assertEqual(pl.DataFrame(_core.chaperone_venue_index(es, es, ey, es, es)).height, 0)
         self.assertEqual(pl.DataFrame(_core.team_freshness(es, ey, es, es)).height, 0)
         self.assertEqual(pl.DataFrame(_core.geo_dispersion(es, ef, ef)).height, 0)

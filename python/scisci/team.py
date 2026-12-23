@@ -9,7 +9,7 @@ mapping). Pass ``output=`` to write results to disk (format inferred from suffix
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Literal, overload
 
 import polars as pl
@@ -21,19 +21,20 @@ from scisci._bridge import (
     IdInput,
     OutputPath,
     _collect_columns,
+    _collect_entity_citations,
     _extract_id_series,
+    _extract_optional_id_series,
     _get_core,
+    _join_ref_years,
+    _require_columns,
+    _resolve_active_cols,
     _schema_of,
     _to_df,
+    _to_lazy,
     finalize_output,
     resolve_table_cols,
 )
-from scisci._polars import (
-    _preserve_frame_type,
-    _require_columns,
-    _resolve_metric_col,
-    _to_lazy,
-)
+from scisci._polars import _preserve_frame_type
 from scisci.schema import Cols, SchemaValidationError
 
 ChaperoneMode = Literal["author", "paper", "venue"]
@@ -77,15 +78,11 @@ def team_freshness(
         non_null=[pa_paper_col, author_col],
         table_name="paper_authors",
     )
-    focus_series = (
-        _extract_id_series(
-            focus_paper_ids,
-            id_dtype=p_df[p_paper_col].dtype,
-            col_name=pa_paper_col,
-            param_name="focus_paper_ids",
-        )
-        if focus_paper_ids is not None
-        else None
+    focus_series = _extract_optional_id_series(
+        focus_paper_ids,
+        id_dtype=p_df[p_paper_col].dtype,
+        col_name=pa_paper_col,
+        param_name="focus_paper_ids",
     )
     tbl = core.team_freshness(
         p_df[p_paper_col],
@@ -196,6 +193,63 @@ def team_age(
     return _preserve_frame_type(out, paper_authors, papers, output=output)
 
 
+def _prepare_chaperone_paper_venues(
+    paper_authors: Frame,
+    papers: Frame,
+    paper_sources: Frame | None,
+    *,
+    paper_col: ColSpec,
+    year_col: str,
+    source_col: str,
+    require_non_null_year: bool,
+) -> tuple[pl.LazyFrame, str]:
+    """Resolve ``ColSpec`` and build deduplicated ``(pa_paper_col, year_col, source_col)``."""
+    resolved_pcols = _resolve_active_cols(
+        paper_col,
+        (("paper_authors", paper_authors), ("papers", papers), ("paper_sources", paper_sources)),
+        default=Cols.PAPER_ID,
+        infer_trailing_from_schema=True,
+    )
+    pa_paper_col = resolved_pcols["paper_authors"]
+    p_paper_col = resolved_pcols["papers"]
+    ps_paper_col = resolved_pcols["paper_sources"]
+    p_lf = _to_lazy(papers)
+
+    if paper_sources is not None:
+        ps_lf = _to_lazy(paper_sources)
+        _require_columns(p_lf, [p_paper_col, year_col], table_name="papers")
+        _require_columns(ps_lf, [ps_paper_col, source_col], table_name="paper_sources")
+        p_cond = pl.col(pa_paper_col).is_not_null()
+        if require_non_null_year:
+            p_cond = p_cond & pl.col(year_col).is_not_null()
+        p_clean = (
+            p_lf.select(pl.col(p_paper_col).alias(pa_paper_col), pl.col(year_col))
+            .filter(p_cond)
+            .unique(subset=[pa_paper_col], keep="last")
+        )
+        ps_clean = (
+            ps_lf.select(pl.col(ps_paper_col).alias(pa_paper_col), pl.col(source_col))
+            .filter(pl.col(pa_paper_col).is_not_null() & pl.col(source_col).is_not_null())
+            .unique(subset=[pa_paper_col, source_col])
+        )
+        return p_clean.join(ps_clean, on=pa_paper_col, how="inner"), pa_paper_col
+
+    _require_columns(p_lf, [p_paper_col, year_col, source_col], table_name="papers")
+    cond = pl.col(pa_paper_col).is_not_null() & pl.col(source_col).is_not_null()
+    if require_non_null_year:
+        cond = cond & pl.col(year_col).is_not_null()
+    paper_venues = (
+        p_lf.select(
+            pl.col(p_paper_col).alias(pa_paper_col),
+            pl.col(year_col),
+            pl.col(source_col),
+        )
+        .filter(cond)
+        .unique(subset=[pa_paper_col, source_col])
+    )
+    return paper_venues, pa_paper_col
+
+
 def chaperone(
     paper_authors: Frame,
     papers: Frame,
@@ -223,9 +277,7 @@ def chaperone(
     - ``level="venue"``: venue-level chaperone effect index ``C(v)`` with null shuffles.
     """
     if level not in _VALID_CHAPERONE_LEVELS:
-        raise ValueError(
-            f"level must be one of {sorted(_VALID_CHAPERONE_LEVELS)}, got {level!r}"
-        )
+        raise ValueError(f"level must be one of {sorted(_VALID_CHAPERONE_LEVELS)}, got {level!r}")
     if senior_position not in _VALID_SENIOR_POSITIONS:
         raise ValueError(
             f"senior_position must be one of {sorted(_VALID_SENIOR_POSITIONS)}, "
@@ -239,50 +291,16 @@ def chaperone(
                 "use 'last' or 'first'"
             )
         core = _get_core()
-        p_lf = _to_lazy(papers)
-        if paper_sources is not None:
-            ps_lf = _to_lazy(paper_sources)
-            if (isinstance(paper_col, (tuple, list)) and len(paper_col) == 3) or (
-                isinstance(paper_col, Mapping) and "paper_sources" in paper_col
-            ):
-                pa_paper_col, p_paper_col, ps_paper_col = resolve_table_cols(
-                    paper_col, ("paper_authors", "papers", "paper_sources"), default=Cols.PAPER_ID
-                )
-            else:
-                pa_paper_col, p_paper_col = resolve_table_cols(
-                    paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
-                )
-                ps_names = set(_schema_of(ps_lf).names())
-                ps_paper_col = pa_paper_col if pa_paper_col in ps_names else p_paper_col
-            _require_columns(p_lf, [p_paper_col, year_col], table_name="papers")
-            _require_columns(ps_lf, [ps_paper_col, source_col], table_name="paper_sources")
-            p_clean = (
-                p_lf.select(pl.col(p_paper_col).alias("_pv_pid"), pl.col(year_col))
-                .filter(pl.col("_pv_pid").is_not_null())
-                .unique(subset=["_pv_pid"], keep="last")
-            )
-            ps_clean = (
-                ps_lf.select(pl.col(ps_paper_col).alias("_pv_pid"), pl.col(source_col))
-                .filter(pl.col("_pv_pid").is_not_null() & pl.col(source_col).is_not_null())
-                .unique(subset=["_pv_pid", source_col])
-            )
-            pv_df = (
-                ps_clean.join(p_clean, on="_pv_pid", how="inner")
-                .select(pl.col("_pv_pid").alias(pa_paper_col), pl.col(source_col), pl.col(year_col))
-                .collect(engine="streaming")
-            )
-            pv_paper_col = pa_paper_col
-        else:
-            pa_paper_col, p_paper_col = resolve_table_cols(
-                paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
-            )
-            pv_df = _collect_columns(
-                papers,
-                [p_paper_col, source_col, year_col],
-                non_null=[p_paper_col, source_col],
-                table_name="papers",
-            )
-            pv_paper_col = p_paper_col
+        paper_venues_lf, pa_paper_col = _prepare_chaperone_paper_venues(
+            paper_authors,
+            papers,
+            paper_sources,
+            paper_col=paper_col,
+            year_col=year_col,
+            source_col=source_col,
+            require_non_null_year=False,
+        )
+        pv_df = paper_venues_lf.collect(engine="streaming")
 
         pa_schema = _schema_of(paper_authors)
         use_pos = position_col is not None and position_col in pa_schema
@@ -309,7 +327,7 @@ def chaperone(
             pos_series = None
 
         tbl = core.chaperone_venue_index(
-            pv_df[pv_paper_col],
+            pv_df[pa_paper_col],
             pv_df[source_col],
             pv_df[year_col],
             pa_df[pa_paper_col],
@@ -329,68 +347,29 @@ def chaperone(
         )
 
     pa_lf = _to_lazy(paper_authors)
-    p_lf = _to_lazy(papers)
-
-    if paper_sources is not None:
-        ps_lf = _to_lazy(paper_sources)
-        if (isinstance(paper_col, (tuple, list)) and len(paper_col) == 3) or (
-            isinstance(paper_col, Mapping) and "paper_sources" in paper_col
-        ):
-            pa_paper_col, p_paper_col, ps_paper_col = resolve_table_cols(
-                paper_col, ("paper_authors", "papers", "paper_sources"), default=Cols.PAPER_ID
-            )
-        else:
-            pa_paper_col, p_paper_col = resolve_table_cols(
-                paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
-            )
-            ps_names = set(_schema_of(ps_lf).names())
-            ps_paper_col = pa_paper_col if pa_paper_col in ps_names else p_paper_col
-        pa_schema = _require_columns(pa_lf, [pa_paper_col, author_col], table_name="paper_authors")
-        pa_names = set(pa_schema.names())
-        _require_columns(p_lf, [p_paper_col, year_col], table_name="papers")
-        _require_columns(ps_lf, [ps_paper_col, source_col], table_name="paper_sources")
-        p_clean = (
-            p_lf.select(pl.col(p_paper_col).alias(pa_paper_col), pl.col(year_col))
-            .filter(pl.col(pa_paper_col).is_not_null() & pl.col(year_col).is_not_null())
-            .unique(subset=[pa_paper_col])
-        )
-        ps_clean = (
-            ps_lf.select(pl.col(ps_paper_col).alias(pa_paper_col), pl.col(source_col))
-            .filter(pl.col(pa_paper_col).is_not_null() & pl.col(source_col).is_not_null())
-            .unique(subset=[pa_paper_col, source_col])
-        )
-        paper_venues = p_clean.join(ps_clean, on=pa_paper_col, how="inner")
-    else:
-        pa_paper_col, p_paper_col = resolve_table_cols(
-            paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
-        )
-        pa_schema = _require_columns(pa_lf, [pa_paper_col, author_col], table_name="paper_authors")
-        pa_names = set(pa_schema.names())
-        _require_columns(p_lf, [p_paper_col, year_col, source_col], table_name="papers")
-        paper_venues = (
-            p_lf.select(
-                pl.col(p_paper_col).alias(pa_paper_col),
-                pl.col(year_col),
-                pl.col(source_col),
-            )
-            .filter(
-                pl.col(pa_paper_col).is_not_null()
-                & pl.col(year_col).is_not_null()
-                & pl.col(source_col).is_not_null()
-            )
-            .unique(subset=[pa_paper_col, source_col])
-        )
-
-    eff_pos_col = Cols.AUTHOR_POSITION if position_col is None else position_col
-    has_role_col = (
-        (senior_position in ("last", "first") and eff_pos_col in pa_names)
-        or (senior_position == "corresponding" and corresponding_col in pa_names)
+    paper_venues, pa_paper_col = _prepare_chaperone_paper_venues(
+        paper_authors,
+        papers,
+        paper_sources,
+        paper_col=paper_col,
+        year_col=year_col,
+        source_col=source_col,
+        require_non_null_year=True,
     )
+    pa_schema = _require_columns(pa_lf, [pa_paper_col, author_col], table_name="paper_authors")
+    pa_names = set(pa_schema.names())
+
+    has_role_col = (
+        senior_position in ("last", "first")
+        and position_col is not None
+        and position_col in pa_names
+    ) or (senior_position == "corresponding" and corresponding_col in pa_names)
 
     pa_valid = pa_lf.filter(pl.col(pa_paper_col).is_not_null() & pl.col(author_col).is_not_null())
     if senior_position in ("last", "first") and has_role_col:
+        assert position_col is not None
         pa_dedup = pa_valid.group_by([pa_paper_col, author_col]).agg(
-            pl.col(eff_pos_col).min().alias("_pos")
+            pl.col(position_col).min().alias("_pos")
         )
     elif senior_position == "corresponding" and has_role_col:
         pa_dedup = pa_valid.group_by([pa_paper_col, author_col]).agg(
@@ -401,9 +380,7 @@ def chaperone(
             subset=[pa_paper_col, author_col]
         )
 
-    pa_dedup = pa_dedup.with_columns(
-        pl.len().over(pa_paper_col).cast(pl.UInt32).alias("_team_n")
-    )
+    pa_dedup = pa_dedup.with_columns(pl.len().over(pa_paper_col).cast(pl.UInt32).alias("_team_n"))
     solo_gate = (pl.col("_team_n") > 1) | pl.lit(include_solo)
 
     if senior_position == "last" and has_role_col:
@@ -458,9 +435,7 @@ def chaperone(
     else:
         hist = (
             joined.sort([author_col, source_col, year_col, pa_paper_col])
-            .with_columns(
-                pl.int_range(0, pl.len()).over([author_col, source_col]).alias("_ord")
-            )
+            .with_columns(pl.int_range(0, pl.len()).over([author_col, source_col]).alias("_ord"))
             .with_columns(
                 pl.when(pl.col("is_senior").fill_null(False))
                 .then(pl.col("_ord"))
@@ -591,9 +566,7 @@ def team_geo(
 ) -> Frame:
     """Compute geographic team dispersion (``mode="dispersion"``) or institutional/international scope (``mode="scope"``)."""
     if mode not in _VALID_GEO_MODES:
-        raise ValueError(
-            f"mode must be one of {sorted(_VALID_GEO_MODES)}, got {mode!r}"
-        )
+        raise ValueError(f"mode must be one of {sorted(_VALID_GEO_MODES)}, got {mode!r}")
 
     if mode == "dispersion":
         core = _get_core()
@@ -671,9 +644,9 @@ def team_geo(
 
         aff_clean = (
             aff_lf.select(pl.col(aff_aff_col).alias("_aff_join"), pl.col(country_col))
-            .filter(pl.col("_aff_join").is_not_null())
-            .group_by("_aff_join")
-            .agg(pl.col(country_col).drop_nulls().first().alias("_aff_country"))
+            .filter(pl.col("_aff_join").is_not_null() & pl.col(country_col).is_not_null())
+            .unique(subset=["_aff_join"], keep="first")
+            .rename({country_col: "_aff_country"})
         )
         select_pa = [pl.col(paper_col), pl.col(pa_aff_col).alias("_aff")]
         if has_pa_country:
@@ -809,35 +782,36 @@ def credit(
     - ``method="diffusion"``: global author credit diffusion.
     """
     if method not in _VALID_CREDIT_METHODS:
-        raise ValueError(
-            f"method must be one of {sorted(_VALID_CREDIT_METHODS)}, got {method!r}"
-        )
+        raise ValueError(f"method must be one of {sorted(_VALID_CREDIT_METHODS)}, got {method!r}")
+    if method == "share":
+        if focus_paper_ids is None:
+            raise ValueError("focus_paper_ids is required when method='share'")
+        if temporal and papers is None:
+            raise ValueError("papers is required when method='share' and temporal=True")
 
     core = _get_core()
+    resolved_pcols = _resolve_active_cols(
+        paper_col,
+        (("paper_authors", paper_authors), ("papers", papers)),
+        default=Cols.PAPER_ID,
+    )
+    pa_paper_col = resolved_pcols["paper_authors"]
+    p_paper_col = resolved_pcols["papers"]
+
+    refs_df = _collect_columns(
+        paper_refs,
+        [citing_col, cited_col],
+        non_null=[citing_col, cited_col],
+        table_name="paper_refs",
+    )
+    pa_df = _collect_columns(
+        paper_authors,
+        [pa_paper_col, author_col],
+        non_null=[pa_paper_col, author_col],
+        table_name="paper_authors",
+    )
+
     if method == "diffusion":
-        if papers is not None:
-            pa_paper_col, p_paper_col = resolve_table_cols(
-                paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
-            )
-        else:
-            (pa_paper_col,) = resolve_table_cols(
-                paper_col, ("paper_authors",), default=Cols.PAPER_ID
-            )
-            p_paper_col = pa_paper_col
-
-        refs_df = _collect_columns(
-            paper_refs,
-            [citing_col, cited_col],
-            non_null=[citing_col, cited_col],
-            table_name="paper_refs",
-        )
-        pa_df = _collect_columns(
-            paper_authors,
-            [pa_paper_col, author_col],
-            non_null=[pa_paper_col, author_col],
-            table_name="paper_authors",
-        )
-
         ts_pids: pl.Series | None = None
         ts_vals: pl.Series | None = None
         if papers is not None:
@@ -871,27 +845,9 @@ def credit(
             return finalize_output((df, meta), output, inputs=(paper_refs, paper_authors, papers))
         return finalize_output(df, output, inputs=(paper_refs, paper_authors, papers))
 
-    if focus_paper_ids is None:
-        raise ValueError("focus_paper_ids is required when method='share'")
-
+    assert focus_paper_ids is not None
     if temporal:
-        if papers is None:
-            raise ValueError("papers is required when method='share' and temporal=True")
-        pa_paper_col, p_paper_col = resolve_table_cols(
-            paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
-        )
-        refs_df = _collect_columns(
-            paper_refs,
-            [citing_col, cited_col],
-            non_null=[citing_col, cited_col],
-            table_name="paper_refs",
-        )
-        pa_df = _collect_columns(
-            paper_authors,
-            [pa_paper_col, author_col],
-            non_null=[pa_paper_col, author_col],
-            table_name="paper_authors",
-        )
+        assert papers is not None
         p_df = _collect_columns(
             papers,
             [p_paper_col, year_col],
@@ -923,19 +879,6 @@ def credit(
             inputs=(paper_refs, paper_authors, papers, focus_paper_ids),
         )
 
-    (pa_paper_col,) = resolve_table_cols(paper_col, ("paper_authors",), default=Cols.PAPER_ID)
-    refs_df = _collect_columns(
-        paper_refs,
-        [citing_col, cited_col],
-        non_null=[citing_col, cited_col],
-        table_name="paper_refs",
-    )
-    pa_df = _collect_columns(
-        paper_authors,
-        [pa_paper_col, author_col],
-        non_null=[pa_paper_col, author_col],
-        table_name="paper_authors",
-    )
     id_dtype = pa_df[pa_paper_col].dtype if pa_df.height > 0 else refs_df[citing_col].dtype
     focus_series = _extract_id_series(
         focus_paper_ids,
@@ -1002,9 +945,7 @@ def _journal_yearly_productivity_lf(
     else:
         (p_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
         _require_columns(p_lf, [p_paper_col, year_col, source_col], table_name="papers")
-        joined = p_lf.select(
-            pl.col(p_paper_col), pl.col(source_col), pl.col(year_col)
-        ).filter(
+        joined = p_lf.select(pl.col(p_paper_col), pl.col(source_col), pl.col(year_col)).filter(
             pl.col(p_paper_col).is_not_null()
             & pl.col(source_col).is_not_null()
             & pl.col(year_col).is_not_null()
@@ -1109,45 +1050,27 @@ def _journal_impact_factor_lf(
         .unique(subset=["_citing", "_cited"])
     )
 
-    all_paper_years = (
-        p_lf.select(
-            pl.col(p_paper_col).alias("_ypid"),
-            pl.col(year_col).cast(pl.Int32).alias("_yr"),
-        )
-        .filter(pl.col("_ypid").is_not_null() & pl.col("_yr").is_not_null())
-        .unique(subset=["_ypid"])
+    edges = _join_ref_years(
+        edges,
+        p_lf,
+        has_citing_year=has_citing_yr,
+        has_cited_year=has_cited_yr,
+        paper_col=p_paper_col,
+        year_col=year_col,
     )
-
-    if not has_citing_yr:
-        edges = edges.join(
-            all_paper_years.rename({"_yr": "_citing_year"}),
-            left_on="_citing",
-            right_on="_ypid",
-            how="left",
-        )
-    if not has_cited_yr:
-        edges = edges.join(
-            all_paper_years.rename({"_yr": "_cited_year"}),
-            left_on="_cited",
-            right_on="_ypid",
-            how="left",
-        )
 
     cited_sources = venue_papers.select(
         pl.col(p_paper_col).alias("_cited_pid"),
         pl.col(source_col),
     ).unique(subset=["_cited_pid", source_col])
 
-    window_edges = (
-        edges.filter(
-            pl.col("_citing_year").is_not_null()
-            & pl.col("_cited_year").is_not_null()
-            & (pl.col("_citing_year") - pl.col("_cited_year")).is_between(
-                min_lag, window, closed="both"
-            )
+    window_edges = edges.filter(
+        pl.col("_citing_year").is_not_null()
+        & pl.col("_cited_year").is_not_null()
+        & (pl.col("_citing_year") - pl.col("_cited_year")).is_between(
+            min_lag, window, closed="both"
         )
-        .join(cited_sources, left_on="_cited", right_on="_cited_pid", how="inner")
-    )
+    ).join(cited_sources, left_on="_cited", right_on="_cited_pid", how="inner")
 
     numer = (
         window_edges.group_by([source_col, "_citing_year"])
@@ -1182,7 +1105,7 @@ def _journal_impact_factor_lf(
         denom = denom.filter(pl.col("_eval_year").is_in(eval_list))
         numer = numer.filter(pl.col("_eval_year").is_in(eval_list))
     else:
-        max_yr_lf = all_paper_years.select(pl.col("_yr").max().alias("_max_yr"))
+        max_yr_lf = p_lf.select(pl.col(year_col).cast(pl.Int32).max().alias("_max_yr"))
         denom = (
             denom.join(max_yr_lf, how="cross")
             .filter(pl.col("_max_yr").is_not_null() & (pl.col("_eval_year") <= pl.col("_max_yr")))
@@ -1190,9 +1113,7 @@ def _journal_impact_factor_lf(
         )
 
     if citable_doc_types is not None:
-        combined = denom.join(
-            numer, on=[source_col, "_eval_year"], how="full", coalesce=True
-        )
+        combined = denom.join(numer, on=[source_col, "_eval_year"], how="full", coalesce=True)
     else:
         combined = denom.join(numer, on=[source_col, "_eval_year"], how="left")
 
@@ -1227,52 +1148,15 @@ def _journal_h_index_df(
     citation_col: str,
 ) -> pl.DataFrame:
     core = _get_core()
-    p_schema = _schema_of(p_lf)
-    resolved_cit = _resolve_metric_col(p_schema, citation_col, table_name="papers")
-
-    if ps_lf is not None:
-        p_paper_col, ps_paper_col = resolve_table_cols(
-            paper_col, ("papers", "paper_sources"), default=Cols.PAPER_ID
-        )
-        _require_columns(p_lf, [p_paper_col], table_name="papers")
-        _require_columns(ps_lf, [ps_paper_col, source_col], table_name="paper_sources")
-        p_clean = (
-            p_lf.select(pl.col(p_paper_col).alias("_p_join"), pl.col(resolved_cit).alias("_cit"))
-            .filter(pl.col("_p_join").is_not_null())
-            .unique(subset=["_p_join"], keep="last")
-        )
-        ps_clean = (
-            ps_lf.select(pl.col(ps_paper_col).alias("_ps_join"), pl.col(source_col))
-            .filter(pl.col("_ps_join").is_not_null() & pl.col(source_col).is_not_null())
-            .unique(subset=["_ps_join", source_col])
-        )
-        df = (
-            ps_clean.join(p_clean, left_on="_ps_join", right_on="_p_join", how="inner")
-            .select(pl.col(source_col), pl.col("_cit"))
-            .collect(engine="streaming")
-        )
-    else:
-        (p_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
-        _require_columns(p_lf, [source_col], table_name="papers")
-        if p_paper_col in p_schema:
-            df = (
-                p_lf.select(
-                    pl.col(source_col),
-                    pl.col(p_paper_col),
-                    pl.col(resolved_cit).alias("_cit"),
-                )
-                .filter(pl.col(source_col).is_not_null() & pl.col(p_paper_col).is_not_null())
-                .unique(subset=[source_col, p_paper_col], keep="last")
-                .select(pl.col(source_col), pl.col("_cit"))
-                .collect(engine="streaming")
-            )
-        else:
-            df = (
-                p_lf.select(pl.col(source_col), pl.col(resolved_cit).alias("_cit"))
-                .filter(pl.col(source_col).is_not_null())
-                .collect(engine="streaming")
-            )
-
+    df = _collect_entity_citations(
+        ps_lf if ps_lf is not None else p_lf,
+        p_lf if ps_lf is not None else None,
+        entity_col=source_col,
+        paper_col=paper_col,
+        citation_col=citation_col,
+        entity_table_name="paper_sources" if ps_lf is not None else "papers",
+        papers_first=True,
+    )
     tbl = core.compute_h_index(df[source_col], df["_cit"])
     return _to_df(tbl, {"entity_id": source_col})
 
@@ -1457,9 +1341,7 @@ def group_impact(
         paper_aggs.append(pl.col(hcol).cast(pl.Float64).mean().alias(f"_hit_{idx}"))
 
     paper_metrics = (
-        pm_lf.filter(pl.col(pm_paper_col).is_not_null())
-        .group_by(pm_paper_col)
-        .agg(paper_aggs)
+        pm_lf.filter(pl.col(pm_paper_col).is_not_null()).group_by(pm_paper_col).agg(paper_aggs)
     )
 
     entities = (
@@ -1474,9 +1356,7 @@ def group_impact(
     else:
         entities = entities.with_columns(pl.lit(1.0, dtype=pl.Float64).alias("_w"))
 
-    joined = entities.join(
-        paper_metrics, left_on="_ent_pid", right_on=pm_paper_col, how="inner"
-    )
+    joined = entities.join(paper_metrics, left_on="_ent_pid", right_on=pm_paper_col, how="inner")
 
     def _weighted_mean(val_col: str, alias: str) -> pl.Expr:
         valid = pl.col(val_col).is_not_null()
@@ -1496,7 +1376,7 @@ def group_impact(
         summary_aggs.append(_weighted_mean("_pct", "mean_percentile"))
 
     for idx, hcol in enumerate(resolved_hits):
-        suffix = hcol[4:] if hcol.startswith("hit_") else hcol
+        suffix = hcol.removeprefix("hit_")
         val_name = f"_hit_{idx}"
         valid = pl.col(val_name).is_not_null()
         summary_aggs.append(

@@ -11,7 +11,6 @@ also be given as tables or file paths. Pass ``output=`` to write the result tabl
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, TypeAlias, overload
 
@@ -27,43 +26,31 @@ from scisci._bridge import (
     LouvainMeta,
     _collect_columns,
     _extract_id_series,
+    _extract_optional_id_series,
     _get_core,
+    _is_1d_array_like,
     _schema_of,
+    _series_from_1d,
     _to_df,
 )
-from scisci.io.tabular import OutputPath, finalize_output
+from scisci.io.tabular import OutputPath, PathLikeStr, finalize_output, is_table_source
 from scisci.schema import Cols, SchemaValidationError
 
 BackboneMethod = Literal["disparity", "threshold", "schubert_glanzel"]
 CentralityMethod = Literal["pagerank", "eigenvector"]
 ConnectionMode = Literal["weak", "strong"]
-NodeVectorInput: TypeAlias = (
-    Sequence[float]
-    | pl.Series
-    | Mapping[Any, float]
-    | pl.DataFrame
-    | pl.LazyFrame
-    | str
-    | os.PathLike[str]
-)
+NodeVectorInput: TypeAlias = Sequence[float] | pl.Series | Mapping[Any, float] | PathLikeStr | Frame
 
 
-def _is_table_like(value: object) -> bool:
-    """Return ``True`` for file paths and Polars/Arrow/pandas tables (not sequences/mappings)."""
-    if isinstance(value, (str, os.PathLike, pl.DataFrame, pl.LazyFrame)):
-        return True
-    if isinstance(value, pl.Series):
-        return False
-    return hasattr(value, "__arrow_c_stream__") or hasattr(value, "__dataframe__")
-
-
-def _vector_table_to_mapping(
+def _collect_vector_table(
     table: Any,
     *,
     node_col: str,
+    val_col: str,
+    id_dtype: pl.DataType,
     param_name: str,
-) -> dict[Any, float]:
-    """Read a 2-column ``[node, value]`` table (or file path) into a ``{node: value}`` mapping.
+) -> pl.DataFrame:
+    """Read a 2-column ``[node, value]`` table into a deduplicated ``[node_col, val_col]`` frame.
 
     The ID column is ``node_col`` when present, else the first column; the value column is
     the first remaining numeric column (or the second column).
@@ -79,8 +66,15 @@ def _vector_table_to_mapping(
     numeric = [c for c in rest if schema[c].is_numeric()]
     value_col = numeric[0] if numeric else rest[0]
     df = _collect_columns(table, [id_col, value_col], non_null=[id_col], table_name=param_name)
-    values = df[value_col].cast(pl.Float64).fill_null(0.0).to_list()
-    return dict(zip(df[id_col].to_list(), values, strict=True))
+    id_expr = (
+        pl.col(id_col).cast(id_dtype).alias(node_col)
+        if id_dtype != pl.Null and df.schema[id_col] != id_dtype
+        else pl.col(id_col).alias(node_col)
+    )
+    return df.select(
+        id_expr,
+        pl.col(value_col).cast(pl.Float64).fill_null(0.0).alias(val_col),
+    ).unique(subset=[node_col], keep="last")
 
 
 def _resolve_edge_columns(
@@ -149,15 +143,20 @@ def _prepare_node_ids_and_vectors(
     node_col: str,
 ) -> tuple[pl.Series | None, dict[str, pl.Series | None]]:
     """Normalize optional ``nodes`` and node-aligned float vectors for spectral solvers."""
-    vectors = {
-        name: (
-            _vector_table_to_mapping(vec, node_col=node_col, param_name=name)
-            if vec is not None and _is_table_like(vec)
-            else vec
-        )
-        for name, vec in vectors.items()
-    }
-    has_mapping = any(isinstance(v, Mapping) for v in vectors.values() if v is not None)
+    val_col = "_vec_val" if node_col != "_vec_val" else "__vec_val__"
+    table_vecs: dict[str, pl.DataFrame] = {}
+    parsed: dict[str, Any] = {}
+    for name, vec in vectors.items():
+        if vec is not None and is_table_source(vec):
+            table_vecs[name] = _collect_vector_table(
+                vec, node_col=node_col, val_col=val_col, id_dtype=id_dtype, param_name=name
+            )
+            parsed[name] = table_vecs[name]
+        else:
+            parsed[name] = vec
+
+    has_mapping = any(isinstance(v, Mapping) for v in parsed.values())
+    has_keyed = has_mapping or bool(table_vecs)
 
     node_series: pl.Series | None = None
     if nodes is not None:
@@ -167,29 +166,40 @@ def _prepare_node_ids_and_vectors(
             col_name=node_col,
             param_name="nodes",
         )
-    elif has_mapping:
-        keys: list[Any] = []
-        seen: set[Any] = set()
-        for vec in vectors.values():
-            if isinstance(vec, Mapping):
-                for key in vec:
-                    if key is not None and key not in seen:
-                        seen.add(key)
-                        keys.append(key)
-        node_series = (
-            pl.Series(node_col, keys, dtype=id_dtype)
-            if id_dtype != pl.Null
-            else pl.Series(node_col, keys)
-        )
+    elif has_keyed:
+        key_parts: list[pl.Series] = []
+        for vec in parsed.values():
+            if isinstance(vec, pl.DataFrame):
+                key_parts.append(vec[node_col])
+            elif isinstance(vec, Mapping):
+                keys = [k for k in vec if k is not None]
+                s = (
+                    pl.Series(node_col, keys, dtype=id_dtype)
+                    if id_dtype != pl.Null
+                    else pl.Series(node_col, keys)
+                )
+                key_parts.append(s)
+        if key_parts:
+            node_series = pl.concat(key_parts).unique(maintain_order=True).alias(node_col)
 
     out_vecs: dict[str, pl.Series | None] = {}
+    node_frame: pl.DataFrame | None = (
+        node_series.to_frame(node_col) if node_series is not None and table_vecs else None
+    )
     node_list: list[Any] | None = (
         node_series.to_list() if node_series is not None and has_mapping else None
     )
 
-    for name, vec in vectors.items():
+    for name, vec in parsed.items():
         if vec is None:
             out_vecs[name] = None
+        elif isinstance(vec, pl.DataFrame):
+            assert node_frame is not None
+            out_vecs[name] = (
+                node_frame.join(vec, on=node_col, how="left", maintain_order="left")[val_col]
+                .fill_null(0.0)
+                .alias(name)
+            )
         elif isinstance(vec, Mapping):
             assert node_list is not None
             out_vecs[name] = pl.Series(
@@ -199,8 +209,9 @@ def _prepare_node_ids_and_vectors(
             )
         elif isinstance(vec, pl.Series):
             out_vecs[name] = vec
+        elif _is_1d_array_like(vec):
+            out_vecs[name] = _series_from_1d(vec).cast(pl.Float64).alias(name)
         else:
-            assert not isinstance(vec, (str, os.PathLike, pl.DataFrame, pl.LazyFrame))
             out_vecs[name] = pl.Series(name, list(vec), dtype=pl.Float64)
 
     return node_series, out_vecs
@@ -491,10 +502,8 @@ def components(
         weight_col=weight_col,
         require_weight=False,
     )
-    node_series = (
-        _extract_id_series(nodes, id_dtype=df[src].dtype, col_name=node_col, param_name="nodes")
-        if nodes is not None
-        else None
+    node_series = _extract_optional_id_series(
+        nodes, id_dtype=df[src].dtype, col_name=node_col, param_name="nodes"
     )
 
     if largest_only:
@@ -595,10 +604,8 @@ def communities(
         weight_col=weight_col,
         require_weight=False,
     )
-    node_series = (
-        _extract_id_series(nodes, id_dtype=df[src].dtype, col_name=node_col, param_name="nodes")
-        if nodes is not None
-        else None
+    node_series = _extract_optional_id_series(
+        nodes, id_dtype=df[src].dtype, col_name=node_col, param_name="nodes"
     )
     tbl, meta = core.louvain_communities(
         df[src],
@@ -640,10 +647,8 @@ def structural_holes(
         weight_col=weight_col,
         require_weight=False,
     )
-    node_series = (
-        _extract_id_series(nodes, id_dtype=df[src].dtype, col_name=node_col, param_name="nodes")
-        if nodes is not None
-        else None
+    node_series = _extract_optional_id_series(
+        nodes, id_dtype=df[src].dtype, col_name=node_col, param_name="nodes"
     )
     tbl = core.structural_holes(
         df[src],
@@ -706,10 +711,8 @@ def clustering(
         weight_col=None,
         require_weight=False,
     )
-    node_series = (
-        _extract_id_series(nodes, id_dtype=df[src].dtype, col_name=node_col, param_name="nodes")
-        if nodes is not None
-        else None
+    node_series = _extract_optional_id_series(
+        nodes, id_dtype=df[src].dtype, col_name=node_col, param_name="nodes"
     )
     tbl, meta = core.clustering_coefficient(
         df[src],
@@ -772,10 +775,8 @@ def k_core(
         weight_col=None,
         require_weight=False,
     )
-    node_series = (
-        _extract_id_series(nodes, id_dtype=df[src].dtype, col_name=node_col, param_name="nodes")
-        if nodes is not None
-        else None
+    node_series = _extract_optional_id_series(
+        nodes, id_dtype=df[src].dtype, col_name=node_col, param_name="nodes"
     )
     tbl, meta = core.k_core_decomposition(
         df[src],

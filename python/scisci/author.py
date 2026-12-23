@@ -20,21 +20,20 @@ from scisci._bridge import (
     IdInput,
     OutputPath,
     _collect_columns,
-    _extract_id_series,
+    _collect_embeddings,
+    _collect_entity_citations,
+    _extract_optional_id_series,
     _get_core,
-    _parse_vector_column,
-    _resolve_column,
+    _require_columns,
+    _resolve_active_cols,
+    _resolve_citation_col,
     _schema_of,
     _to_df,
+    _to_lazy,
     finalize_output,
     resolve_table_cols,
 )
-from scisci._polars import (
-    _preserve_frame_type,
-    _require_columns,
-    _resolve_metric_col,
-    _to_lazy,
-)
+from scisci._polars import _preserve_frame_type
 from scisci.schema import Cols, SchemaValidationError
 
 AuthorImpactMetric = Literal["h", "g", "c", "p", "q"]
@@ -67,88 +66,47 @@ class CareerTopicsResult(NamedTuple):
     authors: pl.DataFrame
 
 
-def _collect_author_citations(
-    paper_authors: Frame,
-    papers: Frame | None,
-    *,
-    author_col: str,
-    paper_col: ColSpec,
-    citation_col: str,
-) -> pl.DataFrame:
-    """Collect deduplicated ``(author_col, _cit)`` via streaming Polars for impact indices."""
-    pa_lf = _to_lazy(paper_authors)
-
-    if papers is not None:
-        pa_paper_col, p_paper_col = resolve_table_cols(
-            paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
-        )
-        p_lf = _to_lazy(papers)
-        _require_columns(pa_lf, [author_col, pa_paper_col], table_name="paper_authors")
-        p_schema = _require_columns(p_lf, [p_paper_col], table_name="papers")
-        resolved_cit = _resolve_column(
-            p_schema,
-            citation_col,
-            default_col="citation_count",
-            fallbacks=(Cols.CITED_BY_COUNT,),
-            table_name="papers",
-        )
-        pa_clean = (
-            pa_lf.select(pl.col(author_col), pl.col(pa_paper_col))
-            .filter(pl.col(author_col).is_not_null() & pl.col(pa_paper_col).is_not_null())
-            .unique(subset=[author_col, pa_paper_col])
-        )
-        p_clean = (
-            p_lf.select(pl.col(p_paper_col).alias("_p_join"), pl.col(resolved_cit).alias("_cit"))
-            .filter(pl.col("_p_join").is_not_null())
-            .unique(subset=["_p_join"], keep="last")
-        )
-        return (
-            pa_clean.join(p_clean, left_on=pa_paper_col, right_on="_p_join", how="inner")
-            .select(pl.col(author_col), pl.col("_cit"))
-            .collect(engine="streaming")
-        )
-
-    (pa_paper_col,) = resolve_table_cols(paper_col, ("paper_authors",), default=Cols.PAPER_ID)
-    pa_schema = _require_columns(pa_lf, [author_col], table_name="paper_authors")
-    resolved_cit = _resolve_column(
-        pa_schema,
-        citation_col,
-        default_col="citation_count",
-        fallbacks=(Cols.CITED_BY_COUNT,),
-        table_name="paper_authors",
-    )
-    if pa_paper_col in pa_schema:
-        return (
-            pa_lf.select(
-                pl.col(author_col),
-                pl.col(pa_paper_col),
-                pl.col(resolved_cit).alias("_cit"),
-            )
-            .filter(pl.col(author_col).is_not_null() & pl.col(pa_paper_col).is_not_null())
-            .unique(subset=[author_col, pa_paper_col], keep="last")
-            .select(pl.col(author_col), pl.col("_cit"))
-            .collect(engine="streaming")
-        )
-
-    return (
-        pa_lf.select(pl.col(author_col), pl.col(resolved_cit).alias("_cit"))
-        .filter(pl.col(author_col).is_not_null())
-        .collect(engine="streaming")
-    )
-
-
-def _author_productivity_lf(
+def _clean_pa_lf(
     pa_lf: pl.LazyFrame,
     *,
     author_col: str,
     paper_col: str,
 ) -> pl.LazyFrame:
+    """Validate and deduplicate ``(author_col, paper_col)`` pairs with nulls dropped."""
     _require_columns(pa_lf, [author_col, paper_col], table_name="paper_authors")
     return (
         pa_lf.select(pl.col(author_col), pl.col(paper_col))
         .filter(pl.col(author_col).is_not_null() & pl.col(paper_col).is_not_null())
-        .group_by(author_col)
-        .agg(pl.col(paper_col).n_unique().cast(pl.UInt32).alias(Cols.PRODUCTIVITY))
+        .unique(subset=[author_col, paper_col])
+    )
+
+
+def _join_pa_years_lf(
+    pa_clean: pl.LazyFrame,
+    p_lf: pl.LazyFrame,
+    *,
+    pa_paper_col: str,
+    p_paper_col: str,
+    year_col: str,
+) -> pl.LazyFrame:
+    """Inner-join deduplicated ``(paper_col, year_col)`` onto ``pa_clean``."""
+    _require_columns(p_lf, [p_paper_col, year_col], table_name="papers")
+    p_clean = (
+        p_lf.select(pl.col(p_paper_col).alias("_p_join"), pl.col(year_col))
+        .filter(pl.col("_p_join").is_not_null() & pl.col(year_col).is_not_null())
+        .unique(subset=["_p_join"])
+    )
+    return pa_clean.join(p_clean, left_on=pa_paper_col, right_on="_p_join", how="inner")
+
+
+def _author_productivity_lf(
+    pa_clean: pl.LazyFrame,
+    *,
+    author_col: str,
+    paper_col: str,
+) -> pl.LazyFrame:
+    return pa_clean.group_by(author_col).agg(
+        pl.col(paper_col).n_unique().cast(pl.UInt32).alias(Cols.PRODUCTIVITY)
     )
 
 
@@ -164,29 +122,14 @@ def _author_yearly_productivity_lf(
         pa_paper_col, p_paper_col = resolve_table_cols(
             paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
         )
-        _require_columns(pa_lf, [author_col, pa_paper_col], table_name="paper_authors")
-        _require_columns(p_lf, [p_paper_col, year_col], table_name="papers")
-        pa_clean = (
-            pa_lf.select(pl.col(author_col), pl.col(pa_paper_col))
-            .filter(pl.col(author_col).is_not_null() & pl.col(pa_paper_col).is_not_null())
-            .unique(subset=[author_col, pa_paper_col])
+        pa_clean = _clean_pa_lf(pa_lf, author_col=author_col, paper_col=pa_paper_col)
+        joined = _join_pa_years_lf(
+            pa_clean, p_lf, pa_paper_col=pa_paper_col, p_paper_col=p_paper_col, year_col=year_col
         )
-        p_clean = (
-            p_lf.select(pl.col(p_paper_col).alias("_p_join"), pl.col(year_col))
-            .filter(pl.col("_p_join").is_not_null() & pl.col(year_col).is_not_null())
-            .unique(subset=["_p_join"])
-        )
-        joined = pa_clean.join(p_clean, left_on=pa_paper_col, right_on="_p_join", how="inner")
     else:
-        (pa_paper_col,) = resolve_table_cols(
-            paper_col, ("paper_authors",), default=Cols.PAPER_ID
-        )
-        _require_columns(
-            pa_lf, [author_col, pa_paper_col, year_col], table_name="paper_authors"
-        )
-        joined = pa_lf.select(
-            pl.col(author_col), pl.col(pa_paper_col), pl.col(year_col)
-        ).filter(
+        (pa_paper_col,) = resolve_table_cols(paper_col, ("paper_authors",), default=Cols.PAPER_ID)
+        _require_columns(pa_lf, [author_col, pa_paper_col, year_col], table_name="paper_authors")
+        joined = pa_lf.select(pl.col(author_col), pl.col(pa_paper_col), pl.col(year_col)).filter(
             pl.col(author_col).is_not_null()
             & pl.col(pa_paper_col).is_not_null()
             & pl.col(year_col).is_not_null()
@@ -198,7 +141,7 @@ def _author_yearly_productivity_lf(
 
 
 def _author_career_span_lf(
-    pa_lf: pl.LazyFrame,
+    pa_clean: pl.LazyFrame,
     p_lf: pl.LazyFrame,
     *,
     inclusive: bool,
@@ -207,19 +150,9 @@ def _author_career_span_lf(
     p_paper_col: str,
     year_col: str,
 ) -> pl.LazyFrame:
-    _require_columns(pa_lf, [author_col, pa_paper_col], table_name="paper_authors")
-    _require_columns(p_lf, [p_paper_col, year_col], table_name="papers")
-    pa_clean = (
-        pa_lf.select(pl.col(author_col), pl.col(pa_paper_col))
-        .filter(pl.col(author_col).is_not_null() & pl.col(pa_paper_col).is_not_null())
-        .unique(subset=[author_col, pa_paper_col])
+    joined = _join_pa_years_lf(
+        pa_clean, p_lf, pa_paper_col=pa_paper_col, p_paper_col=p_paper_col, year_col=year_col
     )
-    p_clean = (
-        p_lf.select(pl.col(p_paper_col).alias("_p_join"), pl.col(year_col))
-        .filter(pl.col("_p_join").is_not_null() & pl.col(year_col).is_not_null())
-        .unique(subset=["_p_join"])
-    )
-    joined = pa_clean.join(p_clean, left_on=pa_paper_col, right_on="_p_join", how="inner")
     offset = 1 if inclusive else 0
     return (
         joined.group_by(author_col)
@@ -228,11 +161,7 @@ def _author_career_span_lf(
             pl.col(year_col).max().alias("end_year"),
         )
         .with_columns(
-            (
-                pl.col("end_year").cast(pl.Int32)
-                - pl.col("start_year").cast(pl.Int32)
-                + offset
-            )
+            (pl.col("end_year").cast(pl.Int32) - pl.col("start_year").cast(pl.Int32) + offset)
             .cast(pl.Int32)
             .alias("career_length")
         )
@@ -240,7 +169,7 @@ def _author_career_span_lf(
 
 
 def _author_top_field_lf(
-    pa_lf: pl.LazyFrame,
+    pa_clean: pl.LazyFrame,
     pf_lf: pl.LazyFrame,
     *,
     fractional_field_counts: bool,
@@ -249,14 +178,8 @@ def _author_top_field_lf(
     pf_paper_col: str,
     field_col: str,
 ) -> pl.LazyFrame:
-    _require_columns(pa_lf, [author_col, pa_paper_col], table_name="paper_authors")
     _require_columns(pf_lf, [pf_paper_col, field_col], table_name="paper_fields")
 
-    pa_clean = (
-        pa_lf.select(pl.col(author_col), pl.col(pa_paper_col))
-        .filter(pl.col(author_col).is_not_null() & pl.col(pa_paper_col).is_not_null())
-        .unique(subset=[author_col, pa_paper_col])
-    )
     pf_clean = (
         pf_lf.select(pl.col(pf_paper_col).alias("_pf_join"), pl.col(field_col))
         .filter(pl.col("_pf_join").is_not_null() & pl.col(field_col).is_not_null())
@@ -304,7 +227,7 @@ def _build_author_careers(
     pa_lf = _to_lazy(paper_authors)
     p_lf = _to_lazy(papers)
 
-    _require_columns(pa_lf, [pa_paper_col, author_col], table_name="paper_authors")
+    pa_clean = _clean_pa_lf(pa_lf, author_col=author_col, paper_col=pa_paper_col)
     p_schema = _require_columns(p_lf, [p_paper_col, year_col, *extra_cols], table_name="papers")
     p_names = set(p_schema.names())
 
@@ -314,12 +237,6 @@ def _build_author_careers(
         resolved_date_col = date_col
     elif Cols.PUBLICATION_DATE in p_names:
         resolved_date_col = Cols.PUBLICATION_DATE
-
-    pa_clean = (
-        pa_lf.select(pl.col(author_col), pl.col(pa_paper_col))
-        .filter(pl.col(author_col).is_not_null() & pl.col(pa_paper_col).is_not_null())
-        .unique(subset=[author_col, pa_paper_col])
-    )
 
     p_select_cols = list(dict.fromkeys([p_paper_col, year_col, *extra_cols]))
     if resolved_date_col is not None and resolved_date_col not in p_select_cols:
@@ -384,12 +301,13 @@ def author_impact(
         )
 
     core = _get_core()
-    df = _collect_author_citations(
+    df = _collect_entity_citations(
         paper_authors,
         papers,
-        author_col=author_col,
+        entity_col=author_col,
         paper_col=paper_col,
         citation_col=citation_col,
+        entity_table_name="paper_authors",
     )
     q_baseline: QFactorBaseline = "global_mean" if baseline is None else baseline
 
@@ -479,45 +397,21 @@ def author_profile(
             output=output,
         )
 
-    pa_paper_col: str
-    p_paper_col: str
-    pf_paper_col: str
-    if p_lf is not None and pf_lf is not None:
-        if (isinstance(paper_col, (tuple, list)) and len(paper_col) == 3) or (
-            isinstance(paper_col, Mapping) and "paper_fields" in paper_col
-        ):
-            pa_paper_col, p_paper_col, pf_paper_col = resolve_table_cols(
-                paper_col,
-                ("paper_authors", "papers", "paper_fields"),
-                default=Cols.PAPER_ID,
-            )
-        else:
-            pa_paper_col, p_paper_col = resolve_table_cols(
-                paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
-            )
-            pf_names = set(_schema_of(pf_lf).names())
-            pf_paper_col = pa_paper_col if pa_paper_col in pf_names else p_paper_col
-    elif p_lf is not None:
-        pa_paper_col, p_paper_col = resolve_table_cols(
-            paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
-        )
-        pf_paper_col = pa_paper_col
-    elif pf_lf is not None:
-        pa_paper_col, pf_paper_col = resolve_table_cols(
-            paper_col, ("paper_authors", "paper_fields"), default=Cols.PAPER_ID
-        )
-        p_paper_col = pa_paper_col
-    else:
-        (pa_paper_col,) = resolve_table_cols(
-            paper_col, ("paper_authors",), default=Cols.PAPER_ID
-        )
-        p_paper_col = pa_paper_col
-        pf_paper_col = pa_paper_col
+    resolved_pcols = _resolve_active_cols(
+        paper_col,
+        (("paper_authors", paper_authors), ("papers", papers), ("paper_fields", paper_fields)),
+        default=Cols.PAPER_ID,
+        infer_trailing_from_schema=True,
+    )
+    pa_paper_col = resolved_pcols["paper_authors"]
+    p_paper_col = resolved_pcols["papers"]
+    pf_paper_col = resolved_pcols["paper_fields"]
 
-    out = _author_productivity_lf(pa_lf, author_col=author_col, paper_col=pa_paper_col)
+    pa_clean = _clean_pa_lf(pa_lf, author_col=author_col, paper_col=pa_paper_col)
+    out = _author_productivity_lf(pa_clean, author_col=author_col, paper_col=pa_paper_col)
     if p_lf is not None:
         span_lf = _author_career_span_lf(
-            pa_lf,
+            pa_clean,
             p_lf,
             inclusive=inclusive,
             author_col=author_col,
@@ -528,7 +422,7 @@ def author_profile(
         out = out.join(span_lf, on=author_col, how="left")
     if pf_lf is not None:
         field_lf = _author_top_field_lf(
-            pa_lf,
+            pa_clean,
             pf_lf,
             fractional_field_counts=fractional_field_counts,
             author_col=author_col,
@@ -567,9 +461,7 @@ def career_hits(
 ) -> Frame:
     """Compute career hit timing summaries (``detail="summary"``) or per-hit events (``detail="events"``)."""
     if detail not in _VALID_HITS_DETAIL:
-        raise ValueError(
-            f"detail must be one of {sorted(_VALID_HITS_DETAIL)}, got {detail!r}"
-        )
+        raise ValueError(f"detail must be one of {sorted(_VALID_HITS_DETAIL)}, got {detail!r}")
     if n_norm_mode not in _VALID_N_NORM_MODES:
         raise ValueError(
             f"n_norm_mode must be one of {sorted(_VALID_N_NORM_MODES)}, got {n_norm_mode!r}"
@@ -611,10 +503,7 @@ def career_hits(
         else:
             n_norm_expr = (
                 pl.when(pl.col("_n") >= 2)
-                .then(
-                    (pl.col("_k").cast(pl.Float64) - 1.0)
-                    / (pl.col("_n").cast(pl.Float64) - 1.0)
-                )
+                .then((pl.col("_k").cast(pl.Float64) - 1.0) / (pl.col("_n").cast(pl.Float64) - 1.0))
                 .otherwise(None)
                 .alias("n_norm")
             )
@@ -638,14 +527,12 @@ def career_hits(
         return _preserve_frame_type(out, paper_authors, papers, output=output)
 
     if tie_break not in _VALID_TIE_BREAKS:
-        raise ValueError(
-            f"tie_break must be one of {sorted(_VALID_TIE_BREAKS)}, got {tie_break!r}"
-        )
+        raise ValueError(f"tie_break must be one of {sorted(_VALID_TIE_BREAKS)}, got {tie_break!r}")
     if ddof not in (0, 1):
         raise ValueError(f"ddof must be 0 or 1, got {ddof}")
 
     p_schema = _to_lazy(papers).collect_schema()
-    resolved_impact = _resolve_metric_col(p_schema, impact_col, table_name="papers")
+    resolved_impact = _resolve_citation_col(p_schema, impact_col, table_name="papers")
     extra_cols = [resolved_impact]
     if hit_col is not None and hit_col != resolved_impact:
         extra_cols.append(hit_col)
@@ -680,31 +567,28 @@ def career_hits(
         y_star_agg = pl.col("_year_i32").filter(is_max).mean().cast(pl.Float64).alias("_y_star_raw")
 
     k_desc = tie_break == "last"
-    summary = careers.group_by(author_col).agg(
-        pl.len().cast(pl.UInt32).alias("n_total"),
-        pl.col("_y_first").first().alias("_y_first"),
-        (pl.col("_y_last").first() - pl.col("_y_first").first())
-        .cast(pl.Int32)
-        .alias("career_length"),
-        pl.col("_c_max").first().alias("max_impact"),
-        n_star_agg,
-        y_star_agg,
-        pl.col("_k")
-        .sort_by(["_impact", "_k"], descending=[True, k_desc])
-        .get(0, null_on_oob=True)
-        .alias("_k1"),
-        pl.col("_k")
-        .sort_by(["_impact", "_k"], descending=[True, k_desc])
-        .get(1, null_on_oob=True)
-        .alias("_k2"),
-        pl.col("_year_i32")
-        .sort_by(["_impact", "_k"], descending=[True, k_desc])
-        .get(0, null_on_oob=True)
-        .alias("_y1"),
-        pl.col("_year_i32")
-        .sort_by(["_impact", "_k"], descending=[True, k_desc])
-        .get(1, null_on_oob=True)
-        .alias("_y2"),
+    summary = (
+        careers.group_by(author_col)
+        .agg(
+            pl.len().cast(pl.UInt32).alias("n_total"),
+            pl.col("_y_first").first().alias("_y_first"),
+            (pl.col("_y_last").first() - pl.col("_y_first").first())
+            .cast(pl.Int32)
+            .alias("career_length"),
+            pl.col("_c_max").first().alias("max_impact"),
+            n_star_agg,
+            y_star_agg,
+            pl.struct("_k", "_year_i32")
+            .sort_by(["_impact", "_k"], descending=[True, k_desc])
+            .head(2)
+            .alias("_top2"),
+        )
+        .with_columns(
+            pl.col("_top2").list.get(0, null_on_oob=True).struct.field("_k").alias("_k1"),
+            pl.col("_top2").list.get(1, null_on_oob=True).struct.field("_k").alias("_k2"),
+            pl.col("_top2").list.get(0, null_on_oob=True).struct.field("_year_i32").alias("_y1"),
+            pl.col("_top2").list.get(1, null_on_oob=True).struct.field("_year_i32").alias("_y2"),
+        )
     )
 
     valid_max = (pl.col("max_impact") > 0.0) if require_positive_max else pl.lit(True)
@@ -830,20 +714,9 @@ def hotstreak(
             paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
         )
         p_lf = _to_lazy(papers)
-        _require_columns(pa_lf, [author_col, pa_paper_col], table_name="paper_authors")
+        pa_clean = _clean_pa_lf(pa_lf, author_col=author_col, paper_col=pa_paper_col)
         p_schema = _require_columns(p_lf, [p_paper_col, year_col], table_name="papers")
-        resolved_cit = _resolve_column(
-            p_schema,
-            citation_col,
-            default_col="citation_count",
-            fallbacks=(Cols.CITED_BY_COUNT,),
-            table_name="papers",
-        )
-        pa_clean = (
-            pa_lf.select(pl.col(author_col), pl.col(pa_paper_col))
-            .filter(pl.col(author_col).is_not_null() & pl.col(pa_paper_col).is_not_null())
-            .unique(subset=[author_col, pa_paper_col])
-        )
+        resolved_cit = _resolve_citation_col(p_schema, citation_col, table_name="papers")
         p_clean = (
             p_lf.select(
                 pl.col(p_paper_col).alias("_p_join"),
@@ -855,27 +728,17 @@ def hotstreak(
         )
         df = (
             pa_clean.join(p_clean, left_on=pa_paper_col, right_on="_p_join", how="inner")
-            .select(
-                pl.col(author_col), pl.col(pa_paper_col), pl.col(year_col), pl.col("_cit")
-            )
+            .select(pl.col(author_col), pl.col(pa_paper_col), pl.col(year_col), pl.col("_cit"))
             .collect(engine="streaming")
         )
     else:
-        (pa_paper_col,) = resolve_table_cols(
-            paper_col, ("paper_authors",), default=Cols.PAPER_ID
-        )
+        (pa_paper_col,) = resolve_table_cols(paper_col, ("paper_authors",), default=Cols.PAPER_ID)
         pa_schema = _require_columns(
             pa_lf,
             [author_col, pa_paper_col, year_col],
             table_name="paper_authors",
         )
-        resolved_cit = _resolve_column(
-            pa_schema,
-            citation_col,
-            default_col="citation_count",
-            fallbacks=(Cols.CITED_BY_COUNT,),
-            table_name="paper_authors",
-        )
+        resolved_cit = _resolve_citation_col(pa_schema, citation_col, table_name="paper_authors")
         df = (
             pa_lf.select(
                 pl.col(author_col),
@@ -946,9 +809,7 @@ def career_pivot(
     - ``method="semantic"``: requires ``paper_embeddings`` and computes embedding cosine pivot distance.
     """
     if method not in _VALID_PIVOT_METHODS:
-        raise ValueError(
-            f"method must be one of {sorted(_VALID_PIVOT_METHODS)}, got {method!r}"
-        )
+        raise ValueError(f"method must be one of {sorted(_VALID_PIVOT_METHODS)}, got {method!r}")
 
     core = _get_core()
     if method == "semantic":
@@ -969,14 +830,8 @@ def career_pivot(
             non_null=[p_paper_col],
             table_name="papers",
         )
-        emb_df = _parse_vector_column(
-            _collect_columns(
-                paper_embeddings,
-                [emb_paper_col, embedding_col],
-                non_null=[emb_paper_col],
-                table_name="paper_embeddings",
-            ),
-            embedding_col,
+        emb_df = _collect_embeddings(
+            paper_embeddings, paper_col=emb_paper_col, embedding_col=embedding_col
         )
         tbl = core.semantic_career_pivot(
             pa_df[author_col],
@@ -998,17 +853,20 @@ def career_pivot(
     if paper_items is None:
         raise ValueError("paper_items is required when method='discrete'")
 
-    pi_paper_from_spec: str | None = None
-    if (isinstance(paper_col, (tuple, list)) and len(paper_col) == 3) or (
-        isinstance(paper_col, Mapping) and "paper_items" in paper_col
-    ):
-        pa_paper_col, p_paper_col, pi_paper_from_spec = resolve_table_cols(
-            paper_col, ("paper_authors", "papers", "paper_items"), default=Cols.PAPER_ID
-        )
-    else:
-        pa_paper_col, p_paper_col = resolve_table_cols(
-            paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
-        )
+    resolved_pcols = _resolve_active_cols(
+        paper_col,
+        (("paper_authors", paper_authors), ("papers", papers), ("paper_items", paper_items)),
+        default=Cols.PAPER_ID,
+        infer_trailing_from_schema=True,
+    )
+    pa_paper_col = resolved_pcols["paper_authors"]
+    p_paper_col = resolved_pcols["papers"]
+    pi_paper_from_spec = (
+        resolved_pcols["paper_items"]
+        if (isinstance(paper_col, (tuple, list)) and len(paper_col) == 3)
+        or (isinstance(paper_col, Mapping) and "paper_items" in paper_col)
+        else None
+    )
 
     pa_df = _collect_columns(
         paper_authors,
@@ -1140,17 +998,19 @@ def career_topics(
     if papers is None:
         pa_schema = _schema_of(paper_authors)
         if year_col not in pa_schema:
-            raise ValueError(
-                f"papers is required unless paper_authors contains '{year_col}'"
-            )
+            raise ValueError(f"papers is required unless paper_authors contains '{year_col}'")
         papers_input: Frame = paper_authors
     else:
         papers_input = papers
 
     core = _get_core()
-    pa_paper_col, p_paper_col = resolve_table_cols(
-        paper_col, ("paper_authors", "papers"), default=Cols.PAPER_ID
+    resolved_pcols = _resolve_active_cols(
+        paper_col,
+        (("paper_authors", paper_authors), ("papers", papers)),
+        default=Cols.PAPER_ID,
     )
+    pa_paper_col = resolved_pcols["paper_authors"]
+    p_paper_col = resolved_pcols["papers"]
     pa_df = _collect_columns(
         paper_authors,
         [author_col, pa_paper_col],
@@ -1169,15 +1029,11 @@ def career_topics(
         non_null=[p_paper_col],
         table_name="papers",
     )
-    focus_series = (
-        _extract_id_series(
-            focus_author_ids,
-            id_dtype=pa_df[author_col].dtype,
-            col_name=author_col,
-            param_name="focus_author_ids",
-        )
-        if focus_author_ids is not None
-        else None
+    focus_series = _extract_optional_id_series(
+        focus_author_ids,
+        id_dtype=pa_df[author_col].dtype,
+        col_name=author_col,
+        param_name="focus_author_ids",
     )
 
     papers_tbl, authors_tbl = core.career_cociting_network_topics(

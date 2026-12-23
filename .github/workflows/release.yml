@@ -43,6 +43,11 @@ jobs:
           target: ${{ matrix.target }}
           args: --release --out dist
           manylinux: auto
+      - name: Smoke-test built wheel
+        run: |
+          python -m pip install --upgrade pip polars
+          python -m pip install --no-index --no-deps --force-reinstall --find-links dist scisci
+          python -c "import sys, scisci, polars as pl; from scisci import _core; assert 'pyarrow' not in sys.modules; assert scisci.__version__ == _core.version(); df = scisci.disruption(pl.DataFrame({'citing_paper_id': ['P2'], 'cited_paper_id': ['P1']})); assert df.height == 2"
       - uses: actions/upload-artifact@v7
         with:
           name: wheels-linux-${{ matrix.target }}
@@ -78,6 +83,11 @@ jobs:
         with:
           target: ${{ matrix.target }}
           args: --release --out dist
+      - name: Smoke-test built wheel
+        run: |
+          python -m pip install --upgrade pip polars
+          python -m pip install --no-index --no-deps --force-reinstall --find-links dist scisci
+          python -c "import sys, scisci, polars as pl; from scisci import _core; assert 'pyarrow' not in sys.modules; assert scisci.__version__ == _core.version(); df = scisci.disruption(pl.DataFrame({'citing_paper_id': ['P2'], 'cited_paper_id': ['P1']})); assert df.height == 2"
       - uses: actions/upload-artifact@v7
         with:
           name: wheels-macos-${{ matrix.target }}
@@ -103,6 +113,11 @@ jobs:
         with:
           target: ${{ matrix.target }}
           args: --release --out dist
+      - name: Smoke-test built wheel
+        run: |
+          python -m pip install --upgrade pip polars
+          python -m pip install --no-index --no-deps --force-reinstall --find-links dist scisci
+          python -c "import sys, scisci, polars as pl; from scisci import _core; assert 'pyarrow' not in sys.modules; assert scisci.__version__ == _core.version(); df = scisci.disruption(pl.DataFrame({'citing_paper_id': ['P2'], 'cited_paper_id': ['P1']})); assert df.height == 2"
       - uses: actions/upload-artifact@v7
         with:
           name: wheels-windows-${{ matrix.target }}

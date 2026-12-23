@@ -20,23 +20,26 @@ from scisci._bridge import (
     IdInput,
     OutputPath,
     _collect_columns,
+    _collect_embeddings,
     _extract_id_series,
+    _extract_optional_id_series,
     _get_core,
-    _parse_vector_column,
+    _join_ref_years,
     _require_columns,
+    _resolve_active_cols,
+    _resolve_citation_col,
     _resolve_column,
     _schema_of,
     _to_df,
     _to_lazy,
     finalize_output,
     resolve_table_cols,
+    write_table,
 )
 from scisci._polars import (
-    _focus_ids_lazy,
     _format_hit_col_name,
     _over,
     _preserve_frame_type,
-    _resolve_metric_col,
 )
 from scisci.schema import Cols, SchemaValidationError
 
@@ -116,7 +119,7 @@ def _prepare_cohort(
     """Build a deduplicated lazy paper-cohort frame with ``_c`` (Float64) and validated groups."""
     papers_lf = _to_lazy(papers)
     p_schema = papers_lf.collect_schema()
-    resolved_cit = _resolve_metric_col(p_schema, citation_col, table_name="papers")
+    resolved_cit = _resolve_citation_col(p_schema, citation_col, table_name="papers")
 
     if paper_fields is not None:
         p_paper_col, pf_paper_col = resolve_table_cols(
@@ -173,44 +176,19 @@ def _prepare_cohort(
     return cohort, resolved_cit, groups, p_paper_col
 
 
-def _fit_ols_per_year(
-    points: pl.LazyFrame,
+def _collect_optional_papers(
+    papers: Frame | None,
     *,
+    paper_col: str,
     year_col: str,
-    x_col: str,
-    y_col: str,
-    prefix: str,
-) -> pl.LazyFrame:
-    """Centered OLS slope/intercept fit per publication year."""
-    centered = points.with_columns(
-        pl.col(x_col).mean().over(year_col).alias("_mx"),
-        pl.col(y_col).mean().over(year_col).alias("_my"),
-    ).with_columns(
-        (pl.col(x_col) - pl.col("_mx")).alias("_dx"),
-        (pl.col(y_col) - pl.col("_my")).alias("_dy"),
-    )
-    return (
-        centered.group_by(year_col)
-        .agg(
-            (pl.col("_dx") * pl.col("_dy")).sum().alias("_sxy"),
-            (pl.col("_dx") * pl.col("_dx")).sum().alias("_sxx"),
-            pl.col("_mx").first().alias("_mx"),
-            pl.col("_my").first().alias("_my"),
-            pl.len().alias("_n_pts"),
-        )
-        .select(
-            pl.col(year_col),
-            ((pl.col("_n_pts") >= 2) & (pl.col("_sxx") > 0.0)).alias(f"{prefix}_ok"),
-            pl.when((pl.col("_n_pts") >= 2) & (pl.col("_sxx") > 0.0))
-            .then(pl.col("_sxy") / pl.col("_sxx"))
-            .otherwise(None)
-            .alias(f"{prefix}_beta"),
-            pl.when((pl.col("_n_pts") >= 2) & (pl.col("_sxx") > 0.0))
-            .then(pl.col("_my") - (pl.col("_sxy") / pl.col("_sxx")) * pl.col("_mx"))
-            .otherwise(None)
-            .alias(f"{prefix}_alpha"),
-        )
-    )
+    needs_year: bool,
+) -> tuple[pl.Series | None, pl.Series | None]:
+    """Collect optional ``(paper_ids, pub_years)`` series from ``papers``."""
+    if papers is None:
+        return None, None
+    paper_cols = [paper_col, year_col] if needs_year else [paper_col]
+    p_df = _collect_columns(papers, paper_cols, non_null=[paper_col], table_name="papers")
+    return p_df[paper_col], (p_df[year_col] if needs_year else None)
 
 
 def _compute_fcr_df(
@@ -288,324 +266,15 @@ def _compute_fcr_df(
     return _to_df(tbl, {"paper_id": jcr_paper_col})
 
 
-def _compute_acr_df(
-    papers: Frame,
-    *,
-    eval_year: int,
-    min_age_years: int,
-    paper_col: str,
-    citation_col: str,
-    year_col: str,
-) -> pl.DataFrame:
-    """Compute annualized Article Citation Rate via ``scisci._core``."""
-    core = _get_core()
-    p_schema = _schema_of(papers)
-    resolved_cit = _resolve_column(
-        p_schema,
-        citation_col,
-        default_col="citation_count",
-        fallbacks=(Cols.CITED_BY_COUNT,),
-        table_name="papers",
-    )
-    p_df = _collect_columns(
-        papers,
-        [paper_col, resolved_cit, year_col],
-        non_null=[paper_col],
-        table_name="papers",
-    )
-    tbl = core.article_citation_rate(
-        p_df[paper_col],
-        p_df[resolved_cit],
-        p_df[year_col],
-        eval_year=eval_year,
-        min_age_years=min_age_years,
-    )
-    return _to_df(tbl, {"paper_id": paper_col})
-
-
-def _compute_rcr_from_fcr_polars(
-    papers: Frame,
-    fcr: Frame | None,
-    *,
-    benchmark_paper_ids: IdInput | None,
-    evaluation_year: int | None,
-    min_age_years: int,
-    regression: RcrRegression,
-    n_bins: int,
-    calibrate_median: bool,
-    fallback_own_jcr: bool,
-    jcr_col: str,
-    paper_col: ColSpec,
-    year_col: str,
-    citation_col: str,
-    fcr_col: str,
-    output: OutputPath | None,
-) -> Frame:
-    """Compute ACR, ECR, and RCR from precomputed FCR in pure Polars."""
-    if min_age_years < 1:
-        raise ValueError(f"min_age_years must be >= 1, got {min_age_years}")
-    if regression not in _VALID_RCR_REGRESSIONS:
-        raise ValueError(
-            f"regression must be one of {sorted(_VALID_RCR_REGRESSIONS)}, got {regression!r}"
-        )
-    if n_bins < 2:
-        raise ValueError(f"n_bins must be >= 2, got {n_bins}")
-
-    if fcr is not None:
-        p_paper_col, fcr_paper_col = resolve_table_cols(
-            paper_col, ("papers", "fcr"), default=Cols.PAPER_ID
-        )
-    else:
-        (p_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
-        fcr_paper_col = p_paper_col
-
-    p_lf = _to_lazy(papers)
-    p_schema = _require_columns(p_lf, [p_paper_col, year_col], table_name="papers")
-    resolved_cit = _resolve_metric_col(p_schema, citation_col, table_name="papers")
-    p_names = set(p_schema.names())
-
-    if fcr is not None:
-        fcr_lf = _to_lazy(fcr)
-        _require_columns(fcr_lf, [fcr_paper_col, fcr_col], table_name="fcr")
-        fcr_clean: pl.LazyFrame | None = (
-            fcr_lf.select(
-                pl.col(fcr_paper_col).alias(p_paper_col),
-                pl.col(fcr_col).cast(pl.Float64).alias("_fcr_joined"),
-            )
-            .filter(pl.col(p_paper_col).is_not_null())
-            .unique(subset=[p_paper_col])
-        )
-    elif fcr_col not in p_names:
-        raise SchemaValidationError(
-            f"Table 'papers' missing '{fcr_col}' and no separate fcr table provided"
-        )
-    else:
-        fcr_clean = None
-
-    p_select: list[pl.Expr] = [
-        pl.col(p_paper_col),
-        pl.col(year_col),
-        pl.col(resolved_cit).cast(pl.Float64).fill_null(0.0).alias("_c"),
-    ]
-    if fcr_clean is None:
-        p_select.append(pl.col(fcr_col).cast(pl.Float64).alias("_fcr_raw"))
-    has_jcr = fallback_own_jcr and (jcr_col in p_names)
-    if has_jcr:
-        p_select.append(pl.col(jcr_col).cast(pl.Float64).alias("_jcr_fallback"))
-
-    base = (
-        p_lf.select(p_select)
-        .filter(pl.col(p_paper_col).is_not_null() & pl.col(year_col).is_not_null())
-        .unique(subset=[p_paper_col])
-    )
-    if fcr_clean is not None:
-        base = base.join(fcr_clean, on=p_paper_col, how="left").rename({"_fcr_joined": "_fcr_raw"})
-
-    fcr_eff = (
-        pl.coalesce([pl.col("_fcr_raw"), pl.col("_jcr_fallback")])
-        if has_jcr
-        else pl.col("_fcr_raw")
-    )
-    eval_yr_expr = (
-        pl.lit(int(evaluation_year), dtype=pl.Int32)
-        if evaluation_year is not None
-        else pl.col(year_col).cast(pl.Int32).max()
-    )
-
-    base = base.with_columns(
-        (eval_yr_expr - pl.col(year_col).cast(pl.Int32)).alias("_age"),
-        pl.when(fcr_eff.is_not_null() & fcr_eff.is_finite())
-        .then(fcr_eff)
-        .otherwise(None)
-        .alias("fcr"),
-    ).with_columns(
-        pl.when(pl.col("_age") >= min_age_years)
-        .then(pl.col("_c") / pl.col("_age").cast(pl.Float64))
-        .otherwise(None)
-        .alias("acr")
-    )
-
-    bench = base.filter(
-        pl.col("acr").is_not_null()
-        & pl.col("fcr").is_not_null()
-        & pl.col("acr").is_finite()
-        & pl.col("fcr").is_finite()
-    )
-    if benchmark_paper_ids is not None:
-        bench_ids = _focus_ids_lazy(
-            benchmark_paper_ids,
-            id_dtype=p_schema[p_paper_col],
-            col_name=p_paper_col,
-        )
-        bench = bench.join(bench_ids, on=p_paper_col, how="semi")
-
-    bench_fallback = bench.group_by(year_col).agg(pl.col("acr").median().alias("_med_acr"))
-    raw_ols = _fit_ols_per_year(bench, year_col=year_col, x_col="fcr", y_col="acr", prefix="_ols")
-
-    if regression == "ols":
-        params = bench_fallback.join(raw_ols, on=year_col, how="left").select(
-            pl.col(year_col),
-            pl.when(pl.col("_ols_ok").fill_null(False))
-            .then(pl.col("_ols_alpha"))
-            .otherwise(pl.col("_med_acr"))
-            .alias("_alpha"),
-            pl.when(pl.col("_ols_ok").fill_null(False))
-            .then(pl.col("_ols_beta"))
-            .otherwise(0.0)
-            .alias("_beta"),
-        )
-    elif regression == "binned_median_ols":
-        binned = (
-            bench.with_columns(
-                (pl.col("fcr").rank(method="ordinal").over(year_col) - 1)
-                .cast(pl.Int64)
-                .alias("_rk"),
-                pl.len().over(year_col).cast(pl.Int64).alias("_ny"),
-            )
-            .with_columns(
-                pl.min_horizontal(pl.lit(n_bins, dtype=pl.Int64), pl.col("_ny")).alias("_ky")
-            )
-            .with_columns(((pl.col("_rk") * pl.col("_ky")) // pl.col("_ny")).alias("_bin"))
-            .group_by([year_col, "_bin"])
-            .agg(
-                pl.col("fcr").median().alias("_bx"),
-                pl.col("acr").median().alias("_by"),
-            )
-        )
-        bin_ols = _fit_ols_per_year(
-            binned, year_col=year_col, x_col="_bx", y_col="_by", prefix="_bin"
-        )
-        params = (
-            bench_fallback.join(bin_ols, on=year_col, how="left")
-            .join(raw_ols, on=year_col, how="left")
-            .select(
-                pl.col(year_col),
-                pl.when(pl.col("_bin_ok").fill_null(False))
-                .then(pl.col("_bin_alpha"))
-                .when(pl.col("_ols_ok").fill_null(False))
-                .then(pl.col("_ols_alpha"))
-                .otherwise(pl.col("_med_acr"))
-                .alias("_alpha"),
-                pl.when(pl.col("_bin_ok").fill_null(False))
-                .then(pl.col("_bin_beta"))
-                .when(pl.col("_ols_ok").fill_null(False))
-                .then(pl.col("_ols_beta"))
-                .otherwise(0.0)
-                .alias("_beta"),
-            )
-        )
-    else:
-        halves = (
-            bench.with_columns(
-                (pl.col("fcr").rank(method="ordinal").over(year_col) - 1)
-                .cast(pl.Int64)
-                .alias("_rk"),
-                pl.len().over(year_col).cast(pl.Int64).alias("_ny"),
-            )
-            .group_by(year_col)
-            .agg(
-                pl.col("fcr").filter(pl.col("_rk") < (pl.col("_ny") // 2)).median().alias("_x_lo"),
-                pl.col("acr").filter(pl.col("_rk") < (pl.col("_ny") // 2)).median().alias("_y_lo"),
-                pl.col("fcr")
-                .filter(pl.col("_rk") >= ((pl.col("_ny") + 1) // 2))
-                .median()
-                .alias("_x_hi"),
-                pl.col("acr")
-                .filter(pl.col("_rk") >= ((pl.col("_ny") + 1) // 2))
-                .median()
-                .alias("_y_hi"),
-            )
-            .select(
-                pl.col(year_col),
-                pl.when(
-                    pl.col("_x_lo").is_not_null()
-                    & pl.col("_x_hi").is_not_null()
-                    & ((pl.col("_x_hi") - pl.col("_x_lo")).abs() > 0.0)
-                )
-                .then((pl.col("_y_hi") - pl.col("_y_lo")) / (pl.col("_x_hi") - pl.col("_x_lo")))
-                .otherwise(0.0)
-                .alias("_beta"),
-            )
-        )
-        params = (
-            bench.join(halves, on=year_col, how="inner")
-            .group_by(year_col)
-            .agg(
-                (pl.col("acr") - pl.col("_beta") * pl.col("fcr")).median().alias("_alpha"),
-                pl.col("_beta").first().alias("_beta"),
-            )
-        )
-
-    if calibrate_median:
-        scales = (
-            bench.join(params, on=year_col, how="inner")
-            .with_columns((pl.col("_alpha") + pl.col("_beta") * pl.col("fcr")).alias("_ecr0"))
-            .group_by(year_col)
-            .agg(
-                pl.when(pl.col("_ecr0") > 0.0)
-                .then(pl.col("acr") / pl.col("_ecr0"))
-                .otherwise(None)
-                .median()
-                .alias("_scale")
-            )
-            .select(
-                pl.col(year_col),
-                pl.when(
-                    pl.col("_scale").is_not_null()
-                    & pl.col("_scale").is_finite()
-                    & (pl.col("_scale") > 0.0)
-                )
-                .then(pl.col("_scale"))
-                .otherwise(1.0)
-                .alias("_scale"),
-            )
-        )
-        params = params.join(scales, on=year_col, how="left").with_columns(
-            pl.col("_scale").fill_null(1.0)
-        )
-    else:
-        params = params.with_columns(pl.lit(1.0, dtype=pl.Float64).alias("_scale"))
-
-    scored = (
-        base.join(params, on=year_col, how="left")
-        .with_columns(
-            pl.when(
-                pl.col("acr").is_not_null()
-                & pl.col("fcr").is_not_null()
-                & pl.col("_alpha").is_not_null()
-            )
-            .then(pl.col("_scale") * (pl.col("_alpha") + pl.col("_beta") * pl.col("fcr")))
-            .otherwise(None)
-            .alias("ecr")
-        )
-        .with_columns(
-            pl.when(
-                pl.col("acr").is_not_null()
-                & pl.col("ecr").is_not_null()
-                & (pl.col("ecr") > 0.0)
-            )
-            .then(pl.col("acr") / pl.col("ecr"))
-            .otherwise(None)
-            .alias("rcr")
-        )
-    )
-
-    out = scored.select(
-        pl.col(p_paper_col),
-        pl.col(year_col),
-        pl.col("acr"),
-        pl.col("fcr"),
-        pl.col("ecr"),
-        pl.col("rcr"),
-    )
-    return _preserve_frame_type(out, papers, fcr, benchmark_paper_ids, output=output)
-
-
 def _compute_rcr_rust(
     papers_lf: pl.LazyFrame,
     *,
     fcr: Frame | None,
     acr: Frame | None,
+    eval_year: int | None,
+    min_age_years: int,
+    fallback_own_jcr: bool,
+    jcr_col: str,
     benchmark_paper_ids: IdInput | None,
     benchmark_col: str | None,
     regression: RcrRegression,
@@ -614,56 +283,113 @@ def _compute_rcr_rust(
     p_paper_col: str,
     fcr_paper_col: str,
     acr_paper_col: str,
+    citation_col: str,
     acr_col: str,
     fcr_col: str,
     year_col: str,
 ) -> pl.DataFrame:
-    """Fit calibrated ECR and RCR in ``scisci._core`` and return ``[paper_id, acr, fcr, ecr, rcr]``."""
+    """Fit calibrated ECR and RCR in ``scisci._core`` and return ``[paper_id, year, acr, fcr, ecr, rcr]``."""
     core = _get_core()
     p_schema = _require_columns(papers_lf, [p_paper_col, year_col], table_name="papers")
+    p_names = set(p_schema.names())
 
     base_cols: list[str] = [p_paper_col, year_col]
-    if acr is None:
-        _require_columns(papers_lf, [acr_col], table_name="papers")
+    compute_acr_from_cites = acr is None and acr_col not in p_names
+    resolved_cit: str | None = None
+    if compute_acr_from_cites:
+        resolved_cit = _resolve_citation_col(p_schema, citation_col, table_name="papers")
+        base_cols.append(resolved_cit)
+    elif acr is None:
         base_cols.append(acr_col)
+
     if fcr is None:
-        _require_columns(papers_lf, [fcr_col], table_name="papers")
+        if fcr_col not in p_names:
+            raise SchemaValidationError(
+                f"Table 'papers' missing '{fcr_col}' and no separate fcr table provided"
+            )
         base_cols.append(fcr_col)
+
+    resolved_own_jcr: str | None = None
+    if fallback_own_jcr:
+        if jcr_col in p_names:
+            resolved_own_jcr = jcr_col
+        elif jcr_col == "jcr":
+            resolved_own_jcr = next((fb for fb in ("jcr2", "impact_factor") if fb in p_names), None)
+        if resolved_own_jcr is not None:
+            base_cols.append(resolved_own_jcr)
+
     if benchmark_col is not None:
         _require_columns(papers_lf, [benchmark_col], table_name="papers")
         base_cols.append(benchmark_col)
 
-    work = papers_lf.select(list(dict.fromkeys(base_cols))).filter(pl.col(p_paper_col).is_not_null())
+    work = (
+        papers_lf.select(list(dict.fromkeys(base_cols)))
+        .filter(pl.col(p_paper_col).is_not_null())
+        .unique(subset=[p_paper_col], keep="last", maintain_order=True)
+    )
 
     if acr is not None:
         acr_lf = _to_lazy(acr)
         _require_columns(acr_lf, [acr_paper_col, acr_col], table_name="acr")
         acr_clean = (
-            acr_lf.select(pl.col(acr_paper_col).alias("_acr_pid"), pl.col(acr_col).alias("_acr_j"))
+            acr_lf.select(
+                pl.col(acr_paper_col).alias("_acr_pid"),
+                pl.col(acr_col).cast(pl.Float64).alias("_acr"),
+            )
             .filter(pl.col("_acr_pid").is_not_null())
             .unique(subset=["_acr_pid"], keep="last")
         )
         work = work.join(
             acr_clean, left_on=p_paper_col, right_on="_acr_pid", how="left", maintain_order="left"
         )
-        acr_name = "_acr_j"
+    elif compute_acr_from_cites:
+        assert resolved_cit is not None
+        eval_yr_expr = (
+            pl.lit(int(eval_year), dtype=pl.Int32)
+            if eval_year is not None
+            else pl.col(year_col).cast(pl.Int32).max()
+        )
+        age_expr = eval_yr_expr - pl.col(year_col).cast(pl.Int32)
+        work = work.with_columns(
+            pl.when(pl.col(year_col).is_not_null() & (age_expr >= min_age_years))
+            .then(pl.col(resolved_cit).cast(pl.Float64).fill_null(0.0) / age_expr.cast(pl.Float64))
+            .otherwise(None)
+            .alias("_acr")
+        )
     else:
-        acr_name = acr_col
+        work = work.with_columns(pl.col(acr_col).cast(pl.Float64).alias("_acr"))
 
     if fcr is not None:
         fcr_lf = _to_lazy(fcr)
         _require_columns(fcr_lf, [fcr_paper_col, fcr_col], table_name="fcr")
         fcr_clean = (
-            fcr_lf.select(pl.col(fcr_paper_col).alias("_fcr_pid"), pl.col(fcr_col).alias("_fcr_j"))
+            fcr_lf.select(
+                pl.col(fcr_paper_col).alias("_fcr_pid"),
+                pl.col(fcr_col).cast(pl.Float64).alias("_fcr"),
+            )
             .filter(pl.col("_fcr_pid").is_not_null())
             .unique(subset=["_fcr_pid"], keep="last")
         )
         work = work.join(
             fcr_clean, left_on=p_paper_col, right_on="_fcr_pid", how="left", maintain_order="left"
         )
-        fcr_name = "_fcr_j"
     else:
-        fcr_name = fcr_col
+        work = work.with_columns(pl.col(fcr_col).cast(pl.Float64).alias("_fcr"))
+
+    if resolved_own_jcr is not None:
+        work = work.with_columns(
+            pl.coalesce(
+                [
+                    pl.col("_fcr").fill_nan(None),
+                    pl.col(resolved_own_jcr).cast(pl.Float64).fill_nan(None),
+                ]
+            ).alias("_fcr")
+        )
+
+    work = work.with_columns(
+        pl.col("_acr").fill_nan(None),
+        pl.col("_fcr").fill_nan(None),
+    )
 
     df = work.collect(engine="streaming")
 
@@ -673,7 +399,7 @@ def _compute_rcr_rust(
     elif benchmark_paper_ids is not None:
         bench_ids = _extract_id_series(
             benchmark_paper_ids,
-            id_dtype=p_schema[p_paper_col],
+            id_dtype=df[p_paper_col].dtype,
             col_name=p_paper_col,
             param_name="benchmark_paper_ids",
         )
@@ -681,8 +407,8 @@ def _compute_rcr_rust(
 
     tbl = core.relative_citation_ratio(
         df[p_paper_col],
-        df[acr_name],
-        df[fcr_name],
+        df["_acr"],
+        df["_fcr"],
         df[year_col],
         benchmark_mask=mask_series,
         regression=regression,
@@ -690,13 +416,15 @@ def _compute_rcr_rust(
         calibrate_median=calibrate_median,
     )
     rcr_df = _to_df(tbl, {"paper_id": p_paper_col})
-    meta_df = df.select(
-        pl.col(p_paper_col),
-        pl.col(acr_name).alias("acr"),
-        pl.col(fcr_name).alias("fcr"),
-    ).unique(subset=[p_paper_col], keep="last")
-    return rcr_df.join(meta_df, on=p_paper_col, how="left").select(
-        p_paper_col, "acr", "fcr", "ecr", "rcr"
+    return pl.DataFrame(
+        {
+            p_paper_col: rcr_df[p_paper_col],
+            year_col: df[year_col],
+            "acr": df["_acr"],
+            "fcr": df["_fcr"],
+            "ecr": rcr_df["ecr"],
+            "rcr": rcr_df["rcr"],
+        }
     )
 
 
@@ -727,9 +455,7 @@ def disruption(
       ``paper_embeddings``.
     """
     if mode not in _VALID_DISRUPTION_MODES:
-        raise ValueError(
-            f"mode must be one of {sorted(_VALID_DISRUPTION_MODES)}, got {mode!r}"
-        )
+        raise ValueError(f"mode must be one of {sorted(_VALID_DISRUPTION_MODES)}, got {mode!r}")
 
     core = _get_core()
     refs_df = _collect_columns(
@@ -742,29 +468,15 @@ def disruption(
     if mode == "citation":
         (p_paper_col,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
         needs_year = cite_window is not None or ref_window is not None
-        p_ids: pl.Series | None = None
-        p_yrs: pl.Series | None = None
-        if papers is not None:
-            paper_cols = [p_paper_col, year_col] if needs_year else [p_paper_col]
-            p_df = _collect_columns(
-                papers,
-                paper_cols,
-                non_null=[p_paper_col],
-                table_name="papers",
-            )
-            p_ids = p_df[p_paper_col]
-            p_yrs = p_df[year_col] if needs_year else None
-
+        p_ids, p_yrs = _collect_optional_papers(
+            papers, paper_col=p_paper_col, year_col=year_col, needs_year=needs_year
+        )
         id_dtype = p_ids.dtype if p_ids is not None else refs_df[citing_col].dtype
-        focus_series = (
-            _extract_id_series(
-                focus_paper_ids,
-                id_dtype=id_dtype,
-                col_name=p_paper_col,
-                param_name="focus_paper_ids",
-            )
-            if focus_paper_ids is not None
-            else None
+        focus_series = _extract_optional_id_series(
+            focus_paper_ids,
+            id_dtype=id_dtype,
+            col_name=p_paper_col,
+            param_name="focus_paper_ids",
         )
         tbl = core.disruption_index(
             refs_df[citing_col],
@@ -787,48 +499,27 @@ def disruption(
     if paper_embeddings is None:
         raise ValueError("paper_embeddings is required when mode='semantic'")
 
-    if papers is not None:
-        emb_paper_col, p_paper_col = resolve_table_cols(
-            paper_col, ("paper_embeddings", "papers"), default=Cols.PAPER_ID
-        )
-    else:
-        (emb_paper_col,) = resolve_table_cols(
-            paper_col, ("paper_embeddings",), default=Cols.PAPER_ID
-        )
-        p_paper_col = emb_paper_col
+    resolved_pcols = _resolve_active_cols(
+        paper_col,
+        (("paper_embeddings", paper_embeddings), ("papers", papers)),
+        default=Cols.PAPER_ID,
+    )
+    emb_paper_col = resolved_pcols["paper_embeddings"]
+    p_paper_col = resolved_pcols["papers"]
 
-    emb_df = _parse_vector_column(
-        _collect_columns(
-            paper_embeddings,
-            [emb_paper_col, embedding_col],
-            non_null=[emb_paper_col],
-            table_name="paper_embeddings",
-        ),
-        embedding_col,
+    emb_df = _collect_embeddings(
+        paper_embeddings, paper_col=emb_paper_col, embedding_col=embedding_col
+    )
+    p_ids, p_yrs = _collect_optional_papers(
+        papers, paper_col=p_paper_col, year_col=year_col, needs_year=True
     )
 
-    p_ids = None
-    p_yrs = None
-    if papers is not None:
-        p_df = _collect_columns(
-            papers,
-            [p_paper_col, year_col],
-            non_null=[p_paper_col],
-            table_name="papers",
-        )
-        p_ids = p_df[p_paper_col]
-        p_yrs = p_df[year_col]
-
     id_dtype = emb_df[emb_paper_col].dtype if emb_df.height > 0 else refs_df[citing_col].dtype
-    focus_series = (
-        _extract_id_series(
-            focus_paper_ids,
-            id_dtype=id_dtype,
-            col_name=emb_paper_col,
-            param_name="focus_paper_ids",
-        )
-        if focus_paper_ids is not None
-        else None
+    focus_series = _extract_optional_id_series(
+        focus_paper_ids,
+        id_dtype=id_dtype,
+        col_name=emb_paper_col,
+        param_name="focus_paper_ids",
     )
     tbl = core.semantic_disruption(
         refs_df[citing_col],
@@ -918,15 +609,18 @@ def citation_impact(
         ).alias("citation_percentile")
     else:
         pct_expr = (
-            (_over(pl.col("_c").rank(method="min", descending=False), groups).cast(pl.Float64) - 1.0)
+            (
+                _over(pl.col("_c").rank(method="min", descending=False), groups).cast(pl.Float64)
+                - 1.0
+            )
             * 100.0
             / n_expr
         ).alias("citation_percentile")
 
     raw_rank = (
-        _over(pl.col("_c").rank(method=rank_tie_method, descending=not rank_ascending), groups).cast(
-            pl.Float64
-        )
+        _over(
+            pl.col("_c").rank(method=rank_tie_method, descending=not rank_ascending), groups
+        ).cast(pl.Float64)
         - 1.0
     )
 
@@ -1033,8 +727,10 @@ def citation_impact(
                 else:
                     aggs.append(pl.col(col_name).max().alias(col_name))
         else:
-            for col_name in hit_col_names:
-                aggs.append(pl.col(col_name).cast(pl.Float64).mean().alias(col_name))
+            aggs.extend(
+                pl.col(col_name).cast(pl.Float64).mean().alias(col_name)
+                for col_name in hit_col_names
+            )
         out = scored.group_by(agg_keys).agg(aggs)
 
     return _preserve_frame_type(out, papers, paper_fields, output=output)
@@ -1077,16 +773,29 @@ def rcr(
     """
     if benchmark_paper_ids is not None and benchmark_col is not None:
         raise ValueError("Specify at most one of 'benchmark_paper_ids' or 'benchmark_col'")
+    if min_age_years < 1:
+        raise ValueError(f"min_age_years must be >= 1, got {min_age_years}")
+    if regression not in _VALID_RCR_REGRESSIONS:
+        raise ValueError(
+            f"regression must be one of {sorted(_VALID_RCR_REGRESSIONS)}, got {regression!r}"
+        )
+    if num_bins < 1 or (regression == "binned_median_ols" and num_bins < 2):
+        raise ValueError(f"num_bins must be >= 2 for binned_median_ols (and >= 1), got {num_bins}")
 
     papers_lf = _to_lazy(papers)
-    p_schema = _schema_of(papers_lf)
-    p_names = set(p_schema.names())
+    has_fcr_graph = fcr is None and paper_refs is not None and paper_jcr is not None
 
-    # End-to-end pipeline: compute FCR from (paper_refs, paper_jcr) first.
-    if fcr is None and paper_refs is not None and paper_jcr is not None:
-        p_paper_col, jcr_paper_col = resolve_table_cols(
-            paper_col, ("papers", "paper_jcr"), default=Cols.PAPER_ID
+    if has_fcr_graph:
+        assert paper_refs is not None
+        assert paper_jcr is not None
+        resolved_pcols = _resolve_active_cols(
+            paper_col,
+            (("papers", papers), ("paper_jcr", paper_jcr), ("acr", acr)),
+            default=Cols.PAPER_ID,
         )
+        p_paper_col = resolved_pcols["papers"]
+        jcr_paper_col = resolved_pcols["paper_jcr"]
+        acr_paper_col = resolved_pcols["acr"]
         fcr_df = _compute_fcr_df(
             _to_lazy(paper_refs),
             _to_lazy(paper_jcr),
@@ -1104,109 +813,48 @@ def rcr(
         )
         if jcr_paper_col != p_paper_col:
             fcr_df = fcr_df.rename({jcr_paper_col: p_paper_col})
-
-        if acr is None and acr_col not in p_names:
-            eff_eval_year = eval_year
-            if eff_eval_year is None:
-                max_yr = (
-                    papers_lf.select(pl.col(year_col).cast(pl.Int32).max())
-                    .collect(engine="streaming")
-                    .item()
-                )
-                eff_eval_year = int(max_yr) if max_yr is not None else 0
-            acr_df: Frame | None = _compute_acr_df(
-                papers_lf,
-                eval_year=eff_eval_year,
-                min_age_years=min_age_years,
-                paper_col=p_paper_col,
-                citation_col=citation_col,
-                year_col=year_col,
-            )
-            eff_acr_col = "acr"
-        elif acr is not None:
-            acr_df = _to_lazy(acr)
-            eff_acr_col = acr_col
-        else:
-            acr_df = None
-            eff_acr_col = acr_col
-
-        out_df = _compute_rcr_rust(
-            papers_lf,
-            fcr=fcr_df,
-            acr=acr_df,
-            benchmark_paper_ids=benchmark_paper_ids,
-            benchmark_col=benchmark_col,
-            regression=regression,
-            num_bins=num_bins,
-            calibrate_median=calibrate_median,
-            p_paper_col=p_paper_col,
-            fcr_paper_col=p_paper_col,
-            acr_paper_col=p_paper_col,
-            acr_col=eff_acr_col,
-            fcr_col="fcr",
-            year_col=year_col,
+        eff_fcr: Frame | None = fcr_df
+        eff_fcr_pcol = p_paper_col
+        eff_fcr_col = "fcr"
+    else:
+        resolved_pcols = _resolve_active_cols(
+            paper_col,
+            (("papers", papers), ("fcr", fcr), ("acr", acr)),
+            default=Cols.PAPER_ID,
         )
-        return finalize_output(
-            out_df,
-            output,
-            inputs=(papers, paper_refs, paper_jcr, fcr, acr, benchmark_paper_ids),
-        )
+        p_paper_col = resolved_pcols["papers"]
+        eff_fcr_pcol = resolved_pcols["fcr"]
+        acr_paper_col = resolved_pcols["acr"]
+        eff_fcr = _to_lazy(fcr) if fcr is not None else None
+        eff_fcr_col = fcr_col
 
-    # Precomputed FCR without precomputed ACR -> pure-Polars RCR pipeline.
-    if acr is None and acr_col not in p_names and benchmark_col is None:
-        return _compute_rcr_from_fcr_polars(
-            papers,
-            fcr=fcr,
-            benchmark_paper_ids=benchmark_paper_ids,
-            evaluation_year=eval_year,
-            min_age_years=min_age_years,
-            regression=regression,
-            n_bins=num_bins,
-            calibrate_median=calibrate_median,
-            fallback_own_jcr=fallback_own_jcr,
-            jcr_col=jcr_col,
-            paper_col=paper_col,
-            year_col=year_col,
-            citation_col=citation_col,
-            fcr_col=fcr_col,
-            output=output,
-        )
-
-    # Precomputed ACR + FCR -> Rust RCR kernel.
-    active_tables = ["papers"]
-    if fcr is not None:
-        active_tables.append("fcr")
-    if acr is not None:
-        active_tables.append("acr")
-    resolved_pcols = dict(
-        zip(
-            active_tables,
-            resolve_table_cols(paper_col, active_tables, default=Cols.PAPER_ID),
-            strict=True,
-        )
-    )
-    p_paper_col = resolved_pcols["papers"]
     out_df = _compute_rcr_rust(
         papers_lf,
-        fcr=_to_lazy(fcr) if fcr is not None else None,
+        fcr=eff_fcr,
         acr=_to_lazy(acr) if acr is not None else None,
+        eval_year=eval_year,
+        min_age_years=min_age_years,
+        fallback_own_jcr=fallback_own_jcr and not has_fcr_graph,
+        jcr_col=jcr_col,
         benchmark_paper_ids=benchmark_paper_ids,
         benchmark_col=benchmark_col,
         regression=regression,
         num_bins=num_bins,
         calibrate_median=calibrate_median,
         p_paper_col=p_paper_col,
-        fcr_paper_col=resolved_pcols.get("fcr", p_paper_col),
-        acr_paper_col=resolved_pcols.get("acr", p_paper_col),
+        fcr_paper_col=eff_fcr_pcol,
+        acr_paper_col=acr_paper_col,
+        citation_col=citation_col,
         acr_col=acr_col,
-        fcr_col=fcr_col,
+        fcr_col=eff_fcr_col,
         year_col=year_col,
     )
-    return finalize_output(
-        out_df,
-        output,
-        inputs=(papers, paper_refs, paper_jcr, fcr, acr, benchmark_paper_ids),
-    )
+    all_inputs = (papers, paper_refs, paper_jcr, fcr, acr, benchmark_paper_ids)
+    if not has_fcr_graph and any(isinstance(inp, pl.LazyFrame) for inp in all_inputs):
+        if output is not None:
+            write_table(out_df, output)
+        return out_df.lazy()
+    return finalize_output(out_df, output, inputs=all_inputs)
 
 
 def depth_breadth(
@@ -1238,29 +886,15 @@ def depth_breadth(
     )
 
     needs_year = cite_window is not None or ref_window is not None
-    p_ids: pl.Series | None = None
-    p_yrs: pl.Series | None = None
-    if papers is not None:
-        paper_cols = [p_paper_col, year_col] if needs_year else [p_paper_col]
-        p_df = _collect_columns(
-            papers,
-            paper_cols,
-            non_null=[p_paper_col],
-            table_name="papers",
-        )
-        p_ids = p_df[p_paper_col]
-        p_yrs = p_df[year_col] if needs_year else None
-
+    p_ids, p_yrs = _collect_optional_papers(
+        papers, paper_col=p_paper_col, year_col=year_col, needs_year=needs_year
+    )
     id_dtype = p_ids.dtype if p_ids is not None else refs_df[citing_col].dtype
-    focus_series = (
-        _extract_id_series(
-            focus_paper_ids,
-            id_dtype=id_dtype,
-            col_name=p_paper_col,
-            param_name="focus_paper_ids",
-        )
-        if focus_paper_ids is not None
-        else None
+    focus_series = _extract_optional_id_series(
+        focus_paper_ids,
+        id_dtype=id_dtype,
+        col_name=p_paper_col,
+        param_name="focus_paper_ids",
     )
 
     tbl = core.multidimensional_impact(
@@ -1309,15 +943,11 @@ def netnormcite(
         non_null=[p_paper_col],
         table_name="papers",
     )
-    focus_series = (
-        _extract_id_series(
-            focus_paper_ids,
-            id_dtype=p_df[p_paper_col].dtype,
-            col_name=p_paper_col,
-            param_name="focus_paper_ids",
-        )
-        if focus_paper_ids is not None
-        else None
+    focus_series = _extract_optional_id_series(
+        focus_paper_ids,
+        id_dtype=p_df[p_paper_col].dtype,
+        col_name=p_paper_col,
+        param_name="focus_paper_ids",
     )
 
     tbl = core.netnormcite_index(
@@ -1523,28 +1153,14 @@ def ref_age(
 
     if not has_citing_year or not has_cited_year:
         assert papers_lf is not None
-        pub_years = (
-            papers_lf.select(
-                pl.col(p_paper_col).alias("_ypid"),
-                pl.col(year_col).cast(pl.Int32).alias("_pyear"),
-            )
-            .filter(pl.col("_ypid").is_not_null() & pl.col("_pyear").is_not_null())
-            .unique(subset=["_ypid"])
+        edges = _join_ref_years(
+            edges,
+            papers_lf,
+            has_citing_year=has_citing_year,
+            has_cited_year=has_cited_year,
+            paper_col=p_paper_col,
+            year_col=year_col,
         )
-        if not has_citing_year:
-            edges = edges.join(
-                pub_years.rename({"_pyear": "_citing_year"}),
-                left_on="_citing",
-                right_on="_ypid",
-                how="left",
-            )
-        if not has_cited_year:
-            edges = edges.join(
-                pub_years.rename({"_pyear": "_cited_year"}),
-                left_on="_cited",
-                right_on="_ypid",
-                how="left",
-            )
 
     aged = edges.filter(
         pl.col("_citing_year").is_not_null() & pl.col("_cited_year").is_not_null()

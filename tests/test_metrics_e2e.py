@@ -315,7 +315,9 @@ class TestPublicationMetricsE2E(unittest.TestCase):
         fcs_e = novelty.field_flows(pf, refs, mode="share")
         fcs_l = novelty.field_flows(pf.lazy(), refs.lazy(), mode="share")
         self.assertEqual(fcs_e.to_dicts(), fcs_l.to_dicts())
-        fcs_map = {(r["source_field_id"], r["target_field_id"]): r["share"] for r in fcs_e.to_dicts()}
+        fcs_map = {
+            (r["source_field_id"], r["target_field_id"]): r["share"] for r in fcs_e.to_dicts()
+        }
         self.assertAlmostEqual(fcs_map[("F_A", "F_A")], 0.5, places=12)
         self.assertAlmostEqual(fcs_map[("F_A", "F_B")], 0.5, places=12)
 
@@ -329,7 +331,9 @@ class TestPublicationMetricsE2E(unittest.TestCase):
         fcst_t = novelty.field_flows(
             pf.lazy(), refs.lazy(), papers.lazy(), mode="strength", temporal=True
         )
-        self.assertEqual(fcst_t.columns, [Cols.YEAR, "source_field_id", "target_field_id", "strength"])
+        self.assertEqual(
+            fcst_t.columns, [Cols.YEAR, "source_field_id", "target_field_id", "strength"]
+        )
 
         # field_flows mode="distance" (static + temporal)
         fcd_e = novelty.field_flows(pf, refs, mode="distance", metric="cosine")
@@ -350,7 +354,9 @@ class TestPublicationMetricsE2E(unittest.TestCase):
         )
         _assert_no_nans(rs_e)
         self.assertEqual(rs_e.to_dicts(), rs_l.to_dicts())
-        rs_map = dict(zip(rs_e[Cols.PAPER_ID].to_list(), rs_e["rao_stirling"].to_list(), strict=True))
+        rs_map = dict(
+            zip(rs_e[Cols.PAPER_ID].to_list(), rs_e["rao_stirling"].to_list(), strict=True)
+        )
         self.assertAlmostEqual(rs_map["P3"], expected_d * 0.25, places=12)
         self.assertAlmostEqual(rs_map["P4"], 0.0, places=12)
         self.assertIsNone(rs_map["P1"])
@@ -587,9 +593,14 @@ class TestNoveltyEmbeddingCreditE2E(unittest.TestCase):
         )
 
         # 1. novelty method="embedding"
-        en_e = novelty.novelty(refs, method="embedding", paper_embeddings=embs, focus_paper_ids=["F", "C"])
+        en_e = novelty.novelty(
+            refs, method="embedding", paper_embeddings=embs, focus_paper_ids=["F", "C"]
+        )
         en_l = novelty.novelty(
-            refs.lazy(), method="embedding", paper_embeddings=embs.lazy(), focus_paper_ids=["F", "C"]
+            refs.lazy(),
+            method="embedding",
+            paper_embeddings=embs.lazy(),
+            focus_paper_ids=["F", "C"],
         )
         _assert_no_nans(en_e)
         self.assertEqual(en_e.to_dicts(), en_l.to_dicts())
@@ -607,7 +618,12 @@ class TestNoveltyEmbeddingCreditE2E(unittest.TestCase):
 
         # 3. disruption mode="semantic" (with window & papers)
         sd_e = paper.disruption(
-            refs, papers, mode="semantic", paper_embeddings=embs, focus_paper_ids=["F"], cite_window=(0, 5)
+            refs,
+            papers,
+            mode="semantic",
+            paper_embeddings=embs,
+            focus_paper_ids=["F"],
+            cite_window=(0, 5),
         )
         sd_l = paper.disruption(
             refs.lazy(),
@@ -622,7 +638,9 @@ class TestNoveltyEmbeddingCreditE2E(unittest.TestCase):
         self.assertAlmostEqual(sd_e["semantic_disruption"][0], 1.0, places=5)
 
         # 4. career_pivot method="semantic"
-        scp_e = author.career_pivot(pa, papers, method="semantic", paper_embeddings=embs, year_window=5)
+        scp_e = author.career_pivot(
+            pa, papers, method="semantic", paper_embeddings=embs, year_window=5
+        )
         scp_l = author.career_pivot(
             pa.lazy(), papers.lazy(), method="semantic", paper_embeddings=embs.lazy(), year_window=5
         )
@@ -658,7 +676,9 @@ class TestNoveltyEmbeddingCreditE2E(unittest.TestCase):
         cs_l = team.credit(refs.lazy(), pa.lazy(), ["P0"], method="share")
         _assert_no_nans(cs_e)
         self.assertEqual(cs_e.to_dicts(), cs_l.to_dicts())
-        cs_map = dict(zip(cs_e[Cols.AUTHOR_ID].to_list(), cs_e["credit_share"].to_list(), strict=True))
+        cs_map = dict(
+            zip(cs_e[Cols.AUTHOR_ID].to_list(), cs_e["credit_share"].to_list(), strict=True)
+        )
         self.assertAlmostEqual(cs_map["A1"], 0.75, places=12)
         self.assertAlmostEqual(cs_map["A2"], 0.25, places=12)
 
@@ -672,13 +692,13 @@ class TestNoveltyEmbeddingCreditE2E(unittest.TestCase):
 
         # credit diffusion (DataFrame default + return_meta=True)
         diff_df = team.credit(refs.lazy(), pa.lazy(), method="diffusion", papers=papers.lazy())
-        diff_df2, meta = team.credit(
-            refs, pa, method="diffusion", papers=papers, return_meta=True
-        )
+        diff_df2, meta = team.credit(refs, pa, method="diffusion", papers=papers, return_meta=True)
         self.assertIsInstance(diff_df, pl.DataFrame)
         self.assertTrue(meta["converged"])
         self.assertEqual(diff_df.to_dicts(), diff_df2.to_dicts())
-        d_map = dict(zip(diff_df[Cols.AUTHOR_ID].to_list(), diff_df["credit"].to_list(), strict=True))
+        d_map = dict(
+            zip(diff_df[Cols.AUTHOR_ID].to_list(), diff_df["credit"].to_list(), strict=True)
+        )
         self.assertAlmostEqual(sum(d_map.values()), 1.0, places=9)
         self.assertGreater(d_map["A1"], d_map["A2"])
 
@@ -766,9 +786,7 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
             for k in range(cnt):
                 traj_pids.append(f"TP_{yr_val}_{k}")
                 traj_yrs.append(yr_val)
-        traj_pa = pl.DataFrame(
-            {Cols.AUTHOR_ID: ["A1"] * len(traj_pids), Cols.PAPER_ID: traj_pids}
-        )
+        traj_pa = pl.DataFrame({Cols.AUTHOR_ID: ["A1"] * len(traj_pids), Cols.PAPER_ID: traj_pids})
         traj_papers = pl.DataFrame(
             {Cols.PAPER_ID: traj_pids, Cols.YEAR: pl.Series(traj_yrs, dtype=pl.Int16)}
         )
@@ -781,7 +799,9 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
         self.assertAlmostEqual(traj["m2"][0], -1.0, places=5)
 
         # career_pivot method="discrete" (Hill 2025)
-        piv_pa = pl.DataFrame({Cols.AUTHOR_ID: ["A1", "A1", "A1"], Cols.PAPER_ID: ["P1", "P2", "P3"]})
+        piv_pa = pl.DataFrame(
+            {Cols.AUTHOR_ID: ["A1", "A1", "A1"], Cols.PAPER_ID: ["P1", "P2", "P3"]}
+        )
         piv_papers = pl.DataFrame(
             {
                 Cols.PAPER_ID: ["P1", "P2", "P3"],
@@ -815,18 +835,36 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
         ct_refs = pl.DataFrame(
             {
                 Cols.CITING_PAPER_ID: [
-                    "P0", "P1", "P2",
-                    "P0", "P1", "P2",
-                    "P3", "P4", "P5",
-                    "P3", "P4", "P5",
-                    "P2", "P3",
+                    "P0",
+                    "P1",
+                    "P2",
+                    "P0",
+                    "P1",
+                    "P2",
+                    "P3",
+                    "P4",
+                    "P5",
+                    "P3",
+                    "P4",
+                    "P5",
+                    "P2",
+                    "P3",
                 ],
                 Cols.CITED_PAPER_ID: [
-                    "R0", "R0", "R0",
-                    "R1", "R1", "R1",
-                    "R2", "R2", "R2",
-                    "R3", "R3", "R3",
-                    "RB", "RB",
+                    "R0",
+                    "R0",
+                    "R0",
+                    "R1",
+                    "R1",
+                    "R1",
+                    "R2",
+                    "R2",
+                    "R2",
+                    "R3",
+                    "R3",
+                    "R3",
+                    "RB",
+                    "RB",
                 ],
             }
         )
@@ -880,7 +918,9 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
         self.assertIsNone(tf_rows["P3"]["freshness"])
 
         # team_geo mode="dispersion": both (paper_authors, affiliations) and direct coords frame
-        geo_join = team.team_geo(pa.lazy(), affs.lazy(), mode="dispersion", remote_threshold_km=10.0)
+        geo_join = team.team_geo(
+            pa.lazy(), affs.lazy(), mode="dispersion", remote_threshold_km=10.0
+        )
         _assert_no_nans(geo_join)
         g_rows = {r[Cols.PAPER_ID]: r for r in geo_join.to_dicts()}
         self.assertTrue(g_rows["P1"]["is_remote"])
@@ -930,9 +970,7 @@ class TestAuthorTeamJournalMetricsE2E(unittest.TestCase):
 
         # journal_metrics (h_index + productivity, direct + via paper_sources, eager + lazy)
         jh_e = team.journal_metrics(papers)
-        jh_l = team.journal_metrics(
-            papers.drop(Cols.SOURCE_ID).lazy(), paper_sources=ps.lazy()
-        )
+        jh_l = team.journal_metrics(papers.drop(Cols.SOURCE_ID).lazy(), paper_sources=ps.lazy())
         self.assertEqual(jh_e.to_dicts(), jh_l.to_dicts())
         self.assertEqual(jh_e[Cols.SOURCE_ID][0], "V1")
         self.assertEqual(jh_e["h_index"][0], 2)
@@ -948,7 +986,15 @@ class TestFullParquetWorkflow(unittest.TestCase):
                 {
                     "paper_id": ["W1", "W2", "W3", "W4", "W5", "W6", "W_OLD"],
                     "year": pl.Series([2015, 2015, 2016, 2017, 2018, 2019, 1995], dtype=pl.Int16),
-                    "doc_type": ["article", "article", "review", "article", "article", "article", "article"],
+                    "doc_type": [
+                        "article",
+                        "article",
+                        "review",
+                        "article",
+                        "article",
+                        "article",
+                        "article",
+                    ],
                     "cited_by_count": [20, 5, 12, 8, 2, 1, 100],
                 }
             )
@@ -1023,12 +1069,10 @@ class TestFullParquetWorkflow(unittest.TestCase):
             timing_df = author.career_hits(pa_lf, papers_lf, detail="summary").collect(
                 engine="streaming"
             )
-            team_age_df = team.team_age(pa_lf, papers_lf).collect(
+            team_age_df = team.team_age(pa_lf, papers_lf).collect(engine="streaming")
+            ref_age_df = paper.ref_age(refs_lf, papers_lf, include_hotspot=True).collect(
                 engine="streaming"
             )
-            ref_age_df = paper.ref_age(
-                refs_lf, papers_lf, include_hotspot=True
-            ).collect(engine="streaming")
             reach_df = novelty.interdisciplinarity(
                 pf_lf,
                 refs_lf,
@@ -1045,9 +1089,7 @@ class TestFullParquetWorkflow(unittest.TestCase):
             # Rust-backed metrics & networks directly on Parquet LazyFrames
             cd5 = paper.disruption(refs_lf, papers_lf, cite_window=(0, 5))
             freshness = team.team_freshness(pa_lf, papers_lf)
-            emb_nov = novelty.novelty(
-                refs_lf, method="embedding", paper_embeddings=emb_lf
-            )
+            emb_nov = novelty.novelty(refs_lf, method="embedding", paper_embeddings=emb_lf)
             coauth = networks.coauthor_net(pa_lf)
             holes = networks.structural_holes(coauth)
             pr = networks.centrality(networks.citation_net(refs_lf), method="pagerank")
@@ -1069,11 +1111,7 @@ class TestFullParquetWorkflow(unittest.TestCase):
                 0,
             )
             self.assertGreater(
-                author.author_profile(
-                    pa_lf, papers_lf, paper_fields=pf_lf
-                )
-                .collect()
-                .height,
+                author.author_profile(pa_lf, papers_lf, paper_fields=pf_lf).collect().height,
                 0,
             )
             self.assertGreater(
@@ -1105,20 +1143,19 @@ class TestFullParquetWorkflow(unittest.TestCase):
                 0,
             )
             self.assertGreater(
-                team.journal_metrics(
-                    papers_lf, refs_lf, paper_sources=ps_df.lazy(), yearly=True
-                )
+                team.journal_metrics(papers_lf, refs_lf, paper_sources=ps_df.lazy(), yearly=True)
                 .collect()
                 .height,
                 0,
             )
             fcr_synth = pl.DataFrame(
-                {Cols.PAPER_ID: ["W1", "W2", "W3", "W4", "W5", "W6"], "fcr": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]}
+                {
+                    Cols.PAPER_ID: ["W1", "W2", "W3", "W4", "W5", "W6"],
+                    "fcr": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+                }
             )
             self.assertGreater(
-                paper.rcr(papers_lf, fcr=fcr_synth.lazy(), eval_year=2025)
-                .collect()
-                .height,
+                paper.rcr(papers_lf, fcr=fcr_synth.lazy(), eval_year=2025).collect().height,
                 0,
             )
 

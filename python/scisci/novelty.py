@@ -20,10 +20,12 @@ from scisci._bridge import (
     IdInput,
     OutputPath,
     _collect_columns,
-    _extract_id_series,
+    _collect_embeddings,
+    _extract_optional_id_series,
     _get_core,
-    _parse_vector_column,
+    _join_ref_years,
     _require_columns,
+    _resolve_active_cols,
     _schema_of,
     _to_df,
     _to_lazy,
@@ -198,9 +200,7 @@ def novelty(
       (requires ``paper_embeddings``).
     """
     if method not in _VALID_NOVELTY_METHODS:
-        raise ValueError(
-            f"method must be one of {sorted(_VALID_NOVELTY_METHODS)}, got {method!r}"
-        )
+        raise ValueError(f"method must be one of {sorted(_VALID_NOVELTY_METHODS)}, got {method!r}")
 
     core = _get_core()
 
@@ -216,25 +216,15 @@ def novelty(
             non_null=[citing_col, cited_col],
             table_name="paper_refs",
         )
-        emb_df = _parse_vector_column(
-            _collect_columns(
-                paper_embeddings,
-                [emb_paper_col, embedding_col],
-                non_null=[emb_paper_col],
-                table_name="paper_embeddings",
-            ),
-            embedding_col,
+        emb_df = _collect_embeddings(
+            paper_embeddings, paper_col=emb_paper_col, embedding_col=embedding_col
         )
         id_dtype = emb_df[emb_paper_col].dtype if emb_df.height > 0 else refs_df[citing_col].dtype
-        focus_series = (
-            _extract_id_series(
-                focus_paper_ids,
-                id_dtype=id_dtype,
-                col_name=emb_paper_col,
-                param_name="focus_paper_ids",
-            )
-            if focus_paper_ids is not None
-            else None
+        focus_series = _extract_optional_id_series(
+            focus_paper_ids,
+            id_dtype=id_dtype,
+            col_name=emb_paper_col,
+            param_name="focus_paper_ids",
         )
         tbl = core.embedding_novelty(
             refs_df[citing_col],
@@ -254,25 +244,15 @@ def novelty(
         )
 
     if method == "uzzi":
-        active_tables = [
-            name
-            for name, tbl_in in (("papers", papers), ("paper_sources", paper_items))
-            if tbl_in is not None
-        ]
-        if active_tables:
-            resolved_pcols = dict(
-                zip(
-                    active_tables,
-                    resolve_table_cols(paper_col, active_tables, default=Cols.PAPER_ID),
-                    strict=True,
-                )
-            )
-        else:
-            (default_pcol,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
-            resolved_pcols = {"papers": default_pcol}
-        p_paper_col = resolved_pcols.get("papers", Cols.PAPER_ID)
-        ps_paper_col = resolved_pcols.get("paper_sources", p_paper_col)
-        out_paper_col = resolved_pcols[active_tables[0]] if active_tables else p_paper_col
+        resolved_pcols = _resolve_active_cols(
+            paper_col,
+            (("papers", papers), ("paper_items", paper_items)),
+            default=Cols.PAPER_ID,
+            aliases={"paper_items": ("paper_sources",)},
+        )
+        p_paper_col = resolved_pcols["papers"]
+        ps_paper_col = resolved_pcols["paper_items"]
+        out_paper_col = p_paper_col if papers is not None or paper_items is None else ps_paper_col
 
         refs_lf = _to_lazy(paper_refs)
         refs_schema = _schema_of(refs_lf)
@@ -338,32 +318,26 @@ def novelty(
 
         if not has_citing_year or not has_cited_year:
             assert p_lf is not None
-            p_years = (
-                p_lf.select(pl.col(p_paper_col).alias("_ypid"), pl.col(year_col).alias("_yr"))
-                .filter(pl.col("_ypid").is_not_null())
-                .unique(subset=["_ypid"], keep="last")
+            work = _join_ref_years(
+                work,
+                p_lf,
+                has_citing_year=has_citing_year,
+                has_cited_year=has_cited_year,
+                paper_col=p_paper_col,
+                year_col=year_col,
+                cast_i32=False,
+                filter_non_null_year=False,
+                keep="last",
+                maintain_order="left",
+                filter_non_null_cited=True,
             )
-            if not has_citing_year:
-                work = work.join(
-                    p_years.rename({"_yr": "_citing_year"}),
-                    left_on="_citing",
-                    right_on="_ypid",
-                    how="left",
-                    maintain_order="left",
-                )
-            if not has_cited_year:
-                work = work.filter(pl.col("_cited").is_not_null()).join(
-                    p_years.rename({"_yr": "_cited_year"}),
-                    left_on="_cited",
-                    right_on="_ypid",
-                    how="left",
-                    maintain_order="left",
-                )
 
         if src_mode == "paper_sources":
             assert ps_lf is not None
             ps_clean = (
-                ps_lf.select(pl.col(ps_paper_col).alias("_spid"), pl.col(item_col).alias("_cited_src"))
+                ps_lf.select(
+                    pl.col(ps_paper_col).alias("_spid"), pl.col(item_col).alias("_cited_src")
+                )
                 .filter(pl.col("_spid").is_not_null() & pl.col("_cited_src").is_not_null())
                 .unique(subset=["_spid"], keep="first")
             )
@@ -373,7 +347,9 @@ def novelty(
         elif src_mode == "papers_source":
             assert p_lf is not None
             p_src = (
-                p_lf.select(pl.col(p_paper_col).alias("_spid"), pl.col(item_col).alias("_cited_src"))
+                p_lf.select(
+                    pl.col(p_paper_col).alias("_spid"), pl.col(item_col).alias("_cited_src")
+                )
                 .filter(pl.col("_spid").is_not_null() & pl.col("_cited_src").is_not_null())
                 .unique(subset=["_spid"], keep="last")
             )
@@ -387,15 +363,11 @@ def novelty(
             .collect(engine="streaming")
         )
 
-        focus_series = (
-            _extract_id_series(
-                focus_paper_ids,
-                id_dtype=df["_citing"].dtype,
-                col_name=out_paper_col,
-                param_name="focus_paper_ids",
-            )
-            if focus_paper_ids is not None
-            else None
+        focus_series = _extract_optional_id_series(
+            focus_paper_ids,
+            id_dtype=df["_citing"].dtype,
+            col_name=out_paper_col,
+            param_name="focus_paper_ids",
         )
         tbl = core.novelty_conventionality(
             df["_citing"],
@@ -414,25 +386,14 @@ def novelty(
         )
 
     # method in ("commonness", "recombination")
-    active_tables = [
-        name
-        for name, tbl_in in (("papers", papers), ("paper_items", paper_items))
-        if tbl_in is not None
-    ]
-    if active_tables:
-        resolved_pcols = dict(
-            zip(
-                active_tables,
-                resolve_table_cols(paper_col, active_tables, default=Cols.PAPER_ID),
-                strict=True,
-            )
-        )
-    else:
-        (default_pcol,) = resolve_table_cols(paper_col, ("papers",), default=Cols.PAPER_ID)
-        resolved_pcols = {"papers": default_pcol}
-    p_paper_col = resolved_pcols.get("papers", Cols.PAPER_ID)
-    pi_paper_col = resolved_pcols.get("paper_items", p_paper_col)
-    out_paper_col = resolved_pcols[active_tables[0]] if active_tables else p_paper_col
+    resolved_pcols = _resolve_active_cols(
+        paper_col,
+        (("papers", papers), ("paper_items", paper_items)),
+        default=Cols.PAPER_ID,
+    )
+    p_paper_col = resolved_pcols["papers"]
+    pi_paper_col = resolved_pcols["paper_items"]
+    out_paper_col = p_paper_col if papers is not None or paper_items is None else pi_paper_col
 
     df = _prepare_novelty_item_edges(
         paper_refs,
@@ -447,15 +408,11 @@ def novelty(
         year_col=year_col,
         item_col=item_col,
     )
-    focus_series = (
-        _extract_id_series(
-            focus_paper_ids,
-            id_dtype=df["_citing"].dtype,
-            col_name=out_paper_col,
-            param_name="focus_paper_ids",
-        )
-        if focus_paper_ids is not None
-        else None
+    focus_series = _extract_optional_id_series(
+        focus_paper_ids,
+        id_dtype=df["_citing"].dtype,
+        col_name=out_paper_col,
+        param_name="focus_paper_ids",
     )
     if method == "commonness":
         tbl = core.analytical_commonness(
@@ -524,13 +481,13 @@ def interdisciplinarity(
             f"method must be one of {sorted(_VALID_INTERDISCIPLINARITY_METHODS)}, got {method!r}"
         )
 
-    if papers is not None:
-        pf_paper_col, p_paper_col = resolve_table_cols(
-            paper_col, ("paper_fields", "papers"), default=Cols.PAPER_ID
-        )
-    else:
-        (pf_paper_col,) = resolve_table_cols(paper_col, ("paper_fields",), default=Cols.PAPER_ID)
-        p_paper_col = pf_paper_col
+    resolved_pcols = _resolve_active_cols(
+        paper_col,
+        (("paper_fields", paper_fields), ("papers", papers)),
+        default=Cols.PAPER_ID,
+    )
+    pf_paper_col = resolved_pcols["paper_fields"]
+    p_paper_col = resolved_pcols["papers"]
 
     if method == "rao_stirling":
         core = _get_core()
@@ -576,15 +533,11 @@ def interdisciplinarity(
             dist_v = d_df[dist_col]
 
         id_dtype = p_ids.dtype if p_ids is not None else refs_df[citing_col].dtype
-        focus_series = (
-            _extract_id_series(
-                focus_paper_ids,
-                id_dtype=id_dtype,
-                col_name=pf_paper_col,
-                param_name="focus_paper_ids",
-            )
-            if focus_paper_ids is not None
-            else None
+        focus_series = _extract_optional_id_series(
+            focus_paper_ids,
+            id_dtype=id_dtype,
+            col_name=pf_paper_col,
+            param_name="focus_paper_ids",
         )
         tbl = core.rao_stirling_interdisciplinarity(
             pf_df[pf_paper_col],
@@ -611,9 +564,7 @@ def interdisciplinarity(
 
     # method == "diversity"
     if direction not in _VALID_DIRECTIONS:
-        raise ValueError(
-            f"direction must be one of {sorted(_VALID_DIRECTIONS)}, got {direction!r}"
-        )
+        raise ValueError(f"direction must be one of {sorted(_VALID_DIRECTIONS)}, got {direction!r}")
     if not (math.isfinite(log_base) and log_base > 0.0 and log_base != 1.0):
         raise ValueError(f"log_base must be finite, > 0, and != 1, got {log_base}")
     if cross_field_mode not in _VALID_CROSS_FIELD_MODES:
@@ -664,30 +615,14 @@ def interdisciplinarity(
                     "papers table with 'year' is required when cite_window is set and "
                     f"paper_refs lacks '{citing_year_col}' or '{cited_year_col}'"
                 )
-            papers_lf = _to_lazy(papers)
-            _require_columns(papers_lf, [p_paper_col, year_col], table_name="papers")
-            pub_years = (
-                papers_lf.select(
-                    pl.col(p_paper_col).alias("_ypid"),
-                    pl.col(year_col).cast(pl.Int32).alias("_pyear"),
-                )
-                .filter(pl.col("_ypid").is_not_null() & pl.col("_pyear").is_not_null())
-                .unique(subset=["_ypid"])
+            edges = _join_ref_years(
+                edges,
+                _to_lazy(papers),
+                has_citing_year=has_citing_year,
+                has_cited_year=has_cited_year,
+                paper_col=p_paper_col,
+                year_col=year_col,
             )
-            if not has_citing_year:
-                edges = edges.join(
-                    pub_years.rename({"_pyear": "_citing_year"}),
-                    left_on="_citing",
-                    right_on="_ypid",
-                    how="left",
-                )
-            if not has_cited_year:
-                edges = edges.join(
-                    pub_years.rename({"_pyear": "_cited_year"}),
-                    left_on="_cited",
-                    right_on="_ypid",
-                    how="left",
-                )
         lag = pl.col("_citing_year") - pl.col("_cited_year")
         edges = edges.filter(
             pl.col("_citing_year").is_not_null()
@@ -909,20 +844,18 @@ def field_flows(
     - ``mode="distance"``: upper-triangular pairwise field citation distances.
     """
     if mode not in _VALID_FIELD_FLOW_MODES:
-        raise ValueError(
-            f"mode must be one of {sorted(_VALID_FIELD_FLOW_MODES)}, got {mode!r}"
-        )
+        raise ValueError(f"mode must be one of {sorted(_VALID_FIELD_FLOW_MODES)}, got {mode!r}")
     if mode == "strength" and papers is None:
         raise ValueError("papers is required when mode='strength'")
 
     core = _get_core()
-    if papers is not None:
-        pf_paper_col, p_paper_col = resolve_table_cols(
-            paper_col, ("paper_fields", "papers"), default=Cols.PAPER_ID
-        )
-    else:
-        (pf_paper_col,) = resolve_table_cols(paper_col, ("paper_fields",), default=Cols.PAPER_ID)
-        p_paper_col = pf_paper_col
+    resolved_pcols = _resolve_active_cols(
+        paper_col,
+        (("paper_fields", paper_fields), ("papers", papers)),
+        default=Cols.PAPER_ID,
+    )
+    pf_paper_col = resolved_pcols["paper_fields"]
+    p_paper_col = resolved_pcols["papers"]
 
     pf_df = _collect_columns(
         paper_fields,
@@ -962,7 +895,8 @@ def field_flows(
             pub_years=p_yrs,
         )
     elif mode == "strength":
-        assert p_ids is not None and p_yrs is not None
+        assert p_ids is not None
+        assert p_yrs is not None
         tbl = core.field_citation_strength(
             pf_df[pf_paper_col],
             pf_df[field_col],
@@ -1013,34 +947,22 @@ def ref_distance(
     Returns columns ``[paper_id, ref_centroid_distance, mean_ref_distance, valid_ref_count]``.
     """
     core = _get_core()
-    (emb_paper_col,) = resolve_table_cols(
-        paper_col, ("paper_embeddings",), default=Cols.PAPER_ID
-    )
+    (emb_paper_col,) = resolve_table_cols(paper_col, ("paper_embeddings",), default=Cols.PAPER_ID)
     refs_df = _collect_columns(
         paper_refs,
         [citing_col, cited_col],
         non_null=[citing_col, cited_col],
         table_name="paper_refs",
     )
-    emb_df = _parse_vector_column(
-        _collect_columns(
-            paper_embeddings,
-            [emb_paper_col, embedding_col],
-            non_null=[emb_paper_col],
-            table_name="paper_embeddings",
-        ),
-        embedding_col,
+    emb_df = _collect_embeddings(
+        paper_embeddings, paper_col=emb_paper_col, embedding_col=embedding_col
     )
     id_dtype = emb_df[emb_paper_col].dtype if emb_df.height > 0 else refs_df[citing_col].dtype
-    focus_series = (
-        _extract_id_series(
-            focus_paper_ids,
-            id_dtype=id_dtype,
-            col_name=emb_paper_col,
-            param_name="focus_paper_ids",
-        )
-        if focus_paper_ids is not None
-        else None
+    focus_series = _extract_optional_id_series(
+        focus_paper_ids,
+        id_dtype=id_dtype,
+        col_name=emb_paper_col,
+        param_name="focus_paper_ids",
     )
     tbl = core.semantic_reference_distance(
         refs_df[citing_col],

@@ -544,8 +544,10 @@ def test_author_namespace_all_6_functions() -> None:
         year_col=YEAR,
         impact_col=CITES,
     )
-    assert isinstance(ch_sum, pl.DataFrame) and ch_sum.height > 0
-    assert isinstance(ch_evt, pl.DataFrame) and ch_evt.height > 0
+    assert isinstance(ch_sum, pl.DataFrame)
+    assert ch_sum.height > 0
+    assert isinstance(ch_evt, pl.DataFrame)
+    assert ch_evt.height > 0
 
     # 4. hotstreak
     hs_pa, hs_papers = _hotstreak_tables()
@@ -614,7 +616,8 @@ def test_team_namespace_all_7_functions() -> None:
         pa, papers, paper_col=WORK, author_col=AUTHOR, year_col=YEAR, position_col=POS
     )
     assert tf.height > 0
-    assert isinstance(ta, pl.DataFrame) and ta.height > 0
+    assert isinstance(ta, pl.DataFrame)
+    assert ta.height > 0
 
     # 3. chaperone: author, paper, venue
     for lvl in ("author", "paper", "venue"):
@@ -630,7 +633,8 @@ def test_team_namespace_all_7_functions() -> None:
             source_col=VENUE,
             position_col=POS,
         )
-        assert isinstance(ch, pl.DataFrame) and ch.height > 0, lvl
+        assert isinstance(ch, pl.DataFrame), lvl
+        assert ch.height > 0, lvl
 
     # 4. team_geo: dispersion & scope
     paper_affs = pl.DataFrame({WORK: ["P1", "P1", "P2", "P2"], "aff_id": ["I1", "I2", "I1", "I3"]})
@@ -659,14 +663,17 @@ def test_team_namespace_all_7_functions() -> None:
         affiliation_col="aff_id",
         country_col="cc",
     )
-    assert isinstance(gd, pl.DataFrame) and gd.height == 2
-    assert isinstance(gs, pl.DataFrame) and gs.height == 2
+    assert isinstance(gd, pl.DataFrame)
+    assert gd.height == 2
+    assert isinstance(gs, pl.DataFrame)
+    assert gs.height == 2
 
     # 5. credit: share (static & temporal) + diffusion (with return_meta=True)
     cr_s = scisci.credit(
         refs, pa, ["P3", "P4"], method="share", **REF_COLS, paper_col=WORK, author_col=AUTHOR
     )
-    assert isinstance(cr_s, pl.DataFrame) and cr_s.height > 0
+    assert isinstance(cr_s, pl.DataFrame)
+    assert cr_s.height > 0
 
     cr_t = team.credit(
         refs,
@@ -680,7 +687,8 @@ def test_team_namespace_all_7_functions() -> None:
         author_col=AUTHOR,
         year_col=YEAR,
     )
-    assert isinstance(cr_t, pl.DataFrame) and YEAR in cr_t.columns
+    assert isinstance(cr_t, pl.DataFrame)
+    assert YEAR in cr_t.columns
 
     cr_d, cr_meta = scisci.credit(
         refs,
@@ -691,13 +699,15 @@ def test_team_namespace_all_7_functions() -> None:
         paper_col=WORK,
         author_col=AUTHOR,
     )
-    assert isinstance(cr_d, pl.DataFrame) and cr_meta["converged"]
+    assert isinstance(cr_d, pl.DataFrame)
+    assert cr_meta["converged"]
 
     # 6. journal_metrics: summary, summary + JIF, yearly
     jm_basic = scisci.journal_metrics(
         papers, source_col=VENUE, paper_col=WORK, year_col=YEAR, citation_col=CITES
     )
-    assert isinstance(jm_basic, pl.DataFrame) and jm_basic.height == 3
+    assert isinstance(jm_basic, pl.DataFrame)
+    assert jm_basic.height == 3
 
     jm_jif = team.journal_metrics(
         papers,
@@ -708,19 +718,22 @@ def test_team_namespace_all_7_functions() -> None:
         citation_col=CITES,
         **REF_COLS,
     )
-    assert isinstance(jm_jif, pl.DataFrame) and jm_jif.height > 0
+    assert isinstance(jm_jif, pl.DataFrame)
+    assert jm_jif.height > 0
 
     jm_yr = scisci.journal_metrics(
         papers, yearly=True, source_col=VENUE, paper_col=WORK, year_col=YEAR, citation_col=CITES
     )
-    assert isinstance(jm_yr, pl.DataFrame) and YEAR in jm_yr.columns
+    assert isinstance(jm_yr, pl.DataFrame)
+    assert YEAR in jm_yr.columns
 
     # 7. group_impact piped from citation_impact
     ci = scisci.citation_impact(
         papers, percentiles=(0.25,), citation_col=CITES, paper_col=WORK, year_col=YEAR
     )
     gi = scisci.group_impact(ci, pa, group_col=AUTHOR, paper_col=WORK)
-    assert isinstance(gi, pl.DataFrame) and gi.height == 4
+    assert isinstance(gi, pl.DataFrame)
+    assert gi.height == 4
 
 
 # --------------------------------------------------------------------------------------
@@ -758,7 +771,8 @@ def test_networks_namespace_all_13_functions() -> None:
     tr = scisci.trajectory_net(
         events, entity_col=AUTHOR, time_col=YEAR, state_col=INST, aggregate=True
     )
-    assert isinstance(tr, pl.DataFrame) and tr.height > 0
+    assert isinstance(tr, pl.DataFrame)
+    assert tr.height > 0
 
     edge_kw: dict[str, Any] = {"source_col": "from_node", "target_col": "to_node"}
     w_kw: dict[str, Any] = {**edge_kw, "weight_col": "w"}
@@ -772,7 +786,8 @@ def test_networks_namespace_all_13_functions() -> None:
 
     # 8. centrality: pagerank & eigenvector, with and without return_meta
     pr_df, pr_meta = scisci.centrality(edges, method="pagerank", return_meta=True, **w_kw)
-    assert pr_df.height == 8 and pr_meta["converged"]
+    assert pr_df.height == 8
+    assert pr_meta["converged"]
     ev_df = networks.centrality(edges, method="eigenvector", **w_kw)
     assert ev_df.height == 8
 
@@ -784,7 +799,8 @@ def test_networks_namespace_all_13_functions() -> None:
 
     # 11. components: all components + largest_only (nodes & edges)
     comp_df, comp_meta = scisci.components(edges, return_meta=True, **w_kw)
-    assert comp_df.height == 8 and comp_meta["num_components"] == 2
+    assert comp_df.height == 8
+    assert comp_meta["num_components"] == 2
     lcc_nodes = networks.components(edges, largest_only=True, **w_kw)
     assert lcc_nodes.height == 6
     lcc_edges = scisci.components(edges, largest_only=True, return_edges=True, **w_kw)
@@ -796,22 +812,17 @@ def test_networks_namespace_all_13_functions() -> None:
 # --------------------------------------------------------------------------------------
 
 
-def test_v020_files_colspec_pandas_and_output(tmp_path: Path) -> None:
-    pd = pytest.importorskip("pandas")
-
+def test_files_colspec_and_output(tmp_path: Path) -> None:
     papers_id = _papers().rename({WORK: "id"})
     pa_pid = _paper_authors().rename({WORK: "pid"})
     refs = _refs()
-    edges = _weighted_edges()
 
     papers_csv = tmp_path / "papers.csv"
     pa_pq = tmp_path / "pa.parquet"
     refs_csv = tmp_path / "refs.csv"
-    edges_pq = tmp_path / "edges.parquet"
     papers_id.write_csv(papers_csv)
     pa_pid.write_parquet(pa_pq)
     refs.write_csv(refs_csv)
-    edges.write_parquet(edges_pq)
 
     # Direct file inputs + multi-table ColSpec + output=
     out_ai = tmp_path / "author_impact.parquet"
@@ -844,6 +855,14 @@ def test_v020_files_colspec_pandas_and_output(tmp_path: Path) -> None:
     )
     assert dis.height > 0
     assert pl.read_parquet(out_dis).height == dis.height
+
+
+def test_pandas_round_trip_and_output(tmp_path: Path) -> None:
+    pd = pytest.importorskip("pandas")
+
+    papers_id = _papers().rename({WORK: "id"})
+    pa_pid = _paper_authors().rename({WORK: "pid"})
+    edges = _weighted_edges()
 
     # pandas.DataFrame -> pandas.DataFrame round-trip + simultaneous output=
     out_pr = tmp_path / "centrality.parquet"
