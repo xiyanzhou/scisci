@@ -14,7 +14,10 @@ repository = "https://github.com/xiyanzhou/scisci"
 
 [workspace.dependencies]
 scisci-core = { path = "crates/scisci-core" }
-arrow = { version = "60.2", default-features = false }
+arrow-array = "60.2"
+arrow-buffer = "60.2"
+arrow-schema = "60.2"
+arrow-select = "60.2"
 pyo3 = { version = "0.30", features = ["abi3-py311"] }
 pyo3-arrow = "0.21"
 thiserror = "2.0"
