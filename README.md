@@ -140,7 +140,7 @@ scores = scisci.centrality("out/coauthor_edges.parquet", method="pagerank")
 
 ## Files, columns, and outputs
 
-- **Inputs:** Accepts common tabular files (Parquet, CSV, TSV, etc.) as well as pandas, Polars, and PyArrow DataFrames. Passing a `pandas.DataFrame` returns a `pandas.DataFrame`.
+- **Inputs:** Accepts common tabular files (Parquet, CSV, TSV, Arrow IPC, NDJSON) as well as Polars, PyArrow, and pandas tables. Passing a `pandas.DataFrame` returns a `pandas.DataFrame`.
 - **Columns:** Match your own column names with `*_col` arguments (e.g., `paper_col`, `year_col`).
 - **Outputs:** Pass a file path to `output` to save the result to disk while still returning the DataFrame.
 
@@ -163,7 +163,7 @@ To build from source (Rust 1.88+ and `maturin`):
 ```bash
 git clone https://github.com/xiyanzhou/scisci.git
 cd scisci
-pip install maturin polars pyarrow
+pip install maturin "polars>=1.25" pyarrow
 maturin develop --release
 ```
 

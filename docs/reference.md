@@ -14,9 +14,9 @@ All 38 indicator and network functions are exported both at the top level (`scis
 
 ## Inputs, columns, and outputs
 
-- **Inputs (`TableInput`)**: Every table parameter accepts file paths (`.parquet`/`.pq`, `.csv`/`.txt`, `.tsv`/`.tab`, `.ipc`/`.arrow`/`.feather`, `.ndjson`/`.jsonl`, plus `.gz` for text formats), glob patterns, directories, sequences of paths, Polars `DataFrame`/`LazyFrame`, PyArrow `Table`/`RecordBatch`/`Dataset`, pandas `DataFrame`, and Arrow C stream or DataFrame-interchange objects.
-- **Return types**: Functions return a Polars `DataFrame` by default (`LazyFrame` inputs stay lazy on Polars-only functions). Passing any `pandas.DataFrame` (without a `LazyFrame`) automatically returns a `pandas.DataFrame`. Undefined ratios and statistics return `null`.
-- **Columns (`*_col`, `ColSpec`)**: Pass `*_col` keyword arguments to match your schema (defaults match `scisci.Cols`; `citation_col="citation_count"` also falls back to `cited_by_count` when present). Multi-table parameters accepting `ColSpec` (such as `paper_col` or `affiliation_col`) accept a single column name, a tuple ordered by table argument (`paper_col=("work_id", "doc_id")`), or a `{table_name: col_name}` mapping (`paper_col={"papers": "work_id", "paper_fields": "doc_id"}`).
+- **Inputs (`TableInput`)**: Every table parameter accepts file paths (`.parquet`/`.pq`, `.csv`/`.txt`, `.tsv`/`.tab`, `.ipc`/`.arrow`/`.feather`, `.ndjson`/`.jsonl`, plus `.gz` for text formats), glob patterns, directories, sequences of paths, Polars `DataFrame`/`LazyFrame`, PyArrow `Table`/`RecordBatch`/`Dataset`, pandas `DataFrame`, and Arrow C stream or DataFrame-interchange objects. 1-D ID arguments (`focus_paper_ids`, `focus_author_ids`, `benchmark_paper_ids`, `nodes`) and node vectors (`personalization`, `initialization`, `dangling`) also accept Python sequences, `polars.Series`, `pandas.Series`/`Index`, `pyarrow.Array`/`ChunkedArray`, and single-/two-column tables or file paths.
+- **Return types**: Functions return a Polars `DataFrame` by default (`LazyFrame` inputs stay lazy on Polars-only functions, as well as `rcr` with precomputed `fcr` and `journal_metrics(..., yearly=True)`; Rust-backed paths—including 2-hop `rcr` and `journal_metrics(..., yearly=False)`—return an eager `DataFrame`). Passing any `pandas.DataFrame` (without a `LazyFrame`) automatically returns a `pandas.DataFrame`. Undefined ratios and statistics return `null`.
+- **Columns (`*_col`, `ColSpec`)**: Pass `*_col` keyword arguments to match your schema (defaults match `scisci.Cols`; `citation_col="citation_count"` falls back to `cited_by_count` and `jcr_col="jcr"` falls back to `jcr2` or `impact_factor` when present). Multi-table parameters accepting `ColSpec` (such as `paper_col` or `affiliation_col`) accept a single column name, a tuple ordered by table argument (`paper_col=("work_id", "doc_id")`), or a `{table_name: col_name}` mapping (`paper_col={"papers": "work_id", "paper_fields": "doc_id"}`).
 - **Outputs (`output=`)**: Pass any supported file path to write the result to disk while still returning it (parent directories are created automatically; nested `List`/`Array`/`Struct` columns are JSON-encoded in CSV/TSV). Multi-table `NamedTuple` results (`HotStreakResult`, `CareerTopicsResult`) write the primary table to `output` and secondary tables beside it with `.field` inserted before the suffix (e.g., `out.parquet` and `out.streaks.parquet`).
 - **I/O and schema helpers**: `scisci.scan_table(source) -> LazyFrame`, `scisci.read_table(source, *, columns=None) -> DataFrame`, `scisci.write_table(frame, output) -> DataFrame` (also in `scisci.io`), plus `scisci.Cols` and `scisci.SchemaValidationError` (in `scisci.schema`).
 
@@ -97,8 +97,9 @@ scisci.rcr(
 )
 ```
 
-- Computes ACR (`c_p / (Y_eval - y_p)`) and co-citation FCR from `paper_refs` + `paper_jcr` (`weighting in {"unique", "frequency"}`), or accepts precomputed `fcr`/`acr`. Fits per-year benchmark ECR via `regression in {"binned_median_ols", "ols", "quantile_median"}` and optionally median-calibrates so benchmark median RCR = `1.0`.
-- Output: `[paper_id, acr, fcr, ecr, rcr]` (plus `year` when `fcr` is passed without `acr`).
+- Computes ACR (`c_p / (Y_eval - y_p)`) and co-citation FCR from `paper_refs` + `paper_jcr` (`weighting in {"unique", "frequency"}`), or accepts precomputed `fcr`/`acr` (with `jcr_col="jcr"` falling back to `jcr2` or `impact_factor` when present, both in 2-hop FCR and when `fallback_own_jcr=True`).
+- All paths use the unified Rust solver for per-year benchmark ECR (`regression in {"binned_median_ols", "ols", "quantile_median"}`, exact 1D L1 for `quantile_median`, `k = min(num_bins, n // 2)` for `binned_median_ols`), optionally median-calibrating benchmark RCR to `1.0` and returning `null` for both `ecr` and `rcr` when fitted `ecr <= 0`. Precomputed-`fcr` calls preserve `LazyFrame` on `LazyFrame` input; 2-hop co-citation graph calls return an eager `DataFrame`.
+- Output: `[paper_id, year, acr, fcr, ecr, rcr]` (using `<paper_col>` and `<year_col>` across all call paths).
 
 ### `depth_breadth`
 
@@ -197,7 +198,7 @@ scisci.novelty(
 )
 ```
 
-- `method="uzzi"`: stratified shuffled-null co-citation z-scores (lower/negative = more atypical; higher/positive = more conventional). Output: `[paper_id, atyp_10pct_z, atyp_median_z, atyp_pairs]`.
+- `method="uzzi"`: stratified shuffled-null co-citation z-scores (lower/negative = more atypical; higher/positive = more conventional); `paper_col` mappings accept either `"paper_items"` or `"paper_sources"` for the `paper_items` table. Output: `[paper_id, atyp_10pct_z, atyp_median_z, atyp_pairs]`.
 - `method="commonness"`: analytical PMI commonness (`baseline in {"endpoint", "paper_marginal"}`) and `-ln(C)` novelty. Output: `[paper_id, commonness_p10, commonness_median, commonness_min, novelty_p10, novelty_median, valid_pairs]`.
 - `method="recombination"`: first-time item pairs weighted by prior co-citation cosine distance over `cos_window` years (`min_prior_years` burn-in returns `null`). Output: `[paper_id, wang_novelty, new_combination_share, mean_new_combination_distance, max_new_combination_distance, new_combination_count, total_combination_count]`.
 - `method="embedding"` (requires `paper_embeddings`): pairwise cosine distances across cited reference embeddings (`|R_e(p)| >= 2`). Output: `[paper_id, mean, max, p90, p95, median, std, valid_ref_count]`.
@@ -403,7 +404,7 @@ scisci.chaperone(
 )
 ```
 
-- `senior_position in {"last", "first", "corresponding"}`, `level in {"author", "paper", "venue"}`.
+- `senior_position in {"last", "first", "corresponding"}`, `level in {"author", "paper", "venue"}`. Passing `position_col=None` disables author-position role lookup consistently across all levels.
 - `level="author"`: `[paper_id, author_id, source_id, year, is_senior, status, is_venue_veteran, is_team_chaperoned, pi_status, has_venue_veteran, has_chaperone, venue_veteran_fraction, team_chaperoned_newcomer_count]`.
 - `level="paper"`: `[paper_id, source_id, year, pi_status, has_venue_veteran, has_chaperone, venue_veteran_fraction, team_chaperoned_newcomer_count]`.
 - `level="venue"`: null-normalized venue chaperone index over `n_shuffles` permutations: `[source_id, n_new, n_chaperoned, n_established, observed_ratio, null_mean_ratio, null_std_ratio, chaperone_index, chaperoned_share, valid_shuffles]`.
@@ -459,6 +460,7 @@ scisci.journal_metrics(
 - `yearly=False, paper_refs=None`: `[source_id, productivity]` (plus `h_index` if citation counts are present).
 - `yearly=False, paper_refs` provided: `[source_id, year, impact_factor, citations, publications, productivity]` (plus `h_index` if available).
 - `yearly=True`: `[source_id, year, yearly_productivity]` (joined with `impact_factor`, `citations`, `publications` when `paper_refs` is provided).
+- Laziness: `yearly=True` preserves `LazyFrame` on `LazyFrame` input; `yearly=False` returns an eager `DataFrame`.
 
 ### `group_impact`
 
@@ -481,7 +483,7 @@ scisci.group_impact(
 
 Network builders return edge tables (`[source, target, weight]`, prefixed with `year` when temporal) that feed directly into any analyzer below. `citation_net` keeps `[citing_col, cited_col]`, and analyzers automatically fall back to `[citing_paper_id, cited_paper_id]` when `source`/`target` are absent.
 
-Pass `nodes=` to any analyzer to include isolated nodes not present in the edge table. For `centrality`, `personalization`, `initialization`, and `dangling` accept a dict, sequence, two-column table, or file path.
+Pass `nodes=` to any analyzer to include isolated nodes not present in the edge table (accepting sequences, `polars.Series`, `pandas.Series`/`Index`, `pyarrow.Array`/`ChunkedArray`, single-column tables, or file paths). For `centrality`, `personalization`, `initialization`, and `dangling` accept a dict, sequence, 1-D Series/Index/PyArrow array, two-column table, or file path.
 
 ### Builders
 
